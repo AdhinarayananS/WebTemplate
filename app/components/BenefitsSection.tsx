@@ -1,389 +1,631 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 
 gsap.registerPlugin(ScrollTrigger);
 
-const RING_LENGTH = 2 * Math.PI * 90; // circumference of the progress ring (r = 90)
+/* ------------------------------------------------------------------ */
+/*  Product facts: edit in one place                                   */
+/* ------------------------------------------------------------------ */
+const PROTEIN_G = 30; // per carton
+const VOLUME_ML = 330; // per carton
+const PROTEIN_PER_100ML = (PROTEIN_G / VOLUME_ML) * 100; // ≈ 9.1 g
+
 const CARTON_PATH = "M20,40 L60,10 L100,40 L100,190 Q100,196 94,196 L26,196 Q20,196 20,190 Z";
-// One wave period = 60 units, so sliding it by 60 loops seamlessly
-const WAVE_PATH =
-  "M0,8 Q15,0 30,8 T60,8 T90,8 T120,8 T150,8 T180,8 T210,8 T240,8 V220 H0 Z";
+const WAVE_PATH = "M0,8 Q15,0 30,8 T60,8 T90,8 T120,8 T150,8 T180,8 T210,8 T240,8 V220 H0 Z";
 
-const outline = {
-  color: "transparent",
-  WebkitTextStroke: "2px rgba(206,150,100,0.6)",
-} as const;
+const outline = { color: "transparent", WebkitTextStroke: "2px rgba(206,150,100,0.55)" } as const;
+const outlineDark = { color: "transparent", WebkitTextStroke: "2px rgba(33,19,15,0.55)" } as const;
 
-function Chip({ children }: { children: React.ReactNode }) {
+type TopicId = "protein" | "flavor" | "carton";
+
+const SERVE_STYLES = [
+  { id: "chilled", label: "Chilled", text: "Shake it, open it, drink it. The quickest way to enjoy it." },
+  { id: "ice", label: "Over ice", text: "Pour over ice for a longer, more refreshing drink." },
+  { id: "coffee", label: "In coffee", text: "Add a splash to iced coffee for a chocolate mocha-style drink." },
+  { id: "oats", label: "On oats", text: "Use it instead of milk on overnight oats. Breakfast is ready by morning." },
+];
+
+const MOMENTS = [
+  { id: "morning", label: "Breakfast", note: "A quick start when you are short on time." },
+  { id: "workout", label: "After training", note: "Easy to drink right after you finish." },
+  { id: "afternoon", label: "Afternoon", note: "Something filling between meals." },
+  { id: "travel", label: "On the go", note: "Fits in a bag. No mixing, no scooping." },
+];
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+const reduced = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function AnimatedNumber({ value, decimals = 0 }: { value: number; decimals?: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const cur = useRef(value);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (reduced()) {
+      cur.current = value;
+      el.textContent = value.toFixed(decimals);
+      return;
+    }
+    const s = { v: cur.current };
+    const tw = gsap.to(s, {
+      v: value,
+      duration: 0.55,
+      ease: "power2.out",
+      onUpdate: () => {
+        cur.current = s.v;
+        el.textContent = s.v.toFixed(decimals);
+      },
+    });
+    return () => {
+      tw.kill();
+    };
+  }, [value, decimals]);
+  return <span ref={ref}>{value.toFixed(decimals)}</span>;
+}
+
+function Carton({ fill, id, className = "" }: { fill: number; id: string; className?: string }) {
+  const y = 200 - 140 * Math.min(Math.max(fill, 0), 1);
   return (
-    <span className="inline-flex items-center gap-2 rounded-full border border-[#c58a58]/40 px-3 py-1 text-[10px] tracking-[0.3em] text-[#c58a58]">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#ce9664]" />
-      {children}
-    </span>
+    <svg viewBox="0 0 120 200" className={className} aria-hidden="true">
+      <defs>
+        <clipPath id={`${id}-clip`}>
+          <path d={CARTON_PATH} />
+        </clipPath>
+        <linearGradient id={`${id}-liq`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#d9a064" />
+          <stop offset="100%" stopColor="#5a2f19" />
+        </linearGradient>
+      </defs>
+      <path d={CARTON_PATH} fill="rgba(248,237,218,0.06)" />
+      <g clipPath={`url(#${id}-clip)`}>
+        <g style={{ transform: `translateY(${y}px)`, transition: "transform 380ms cubic-bezier(.2,.8,.2,1)" }}>
+          <g opacity="0.5" transform="translate(0 -5)">
+            <path className="bn-wave-back" d={WAVE_PATH} fill={`url(#${id}-liq)`} />
+          </g>
+          <path className="bn-wave-front" d={WAVE_PATH} fill={`url(#${id}-liq)`} />
+        </g>
+        <rect x="30" y="52" width="6" height="120" rx="3" fill="#f8edda" opacity="0.1" />
+      </g>
+      <path d="M20,40 H100" stroke="#d4a477" strokeOpacity="0.4" />
+      <path d={CARTON_PATH} fill="none" stroke="#e8be8c" strokeOpacity="0.85" strokeWidth="2" strokeLinejoin="round" />
+    </svg>
   );
 }
 
-function SplitLine({ text, className = "" }: { text: string; className?: string }) {
+const focusRing =
+  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f0b980]";
+
+/* ------------------------------------------------------------------ */
+/*  Hero stage: drag the carton to fill it                             */
+/* ------------------------------------------------------------------ */
+function Stage({
+  fill,
+  setFill,
+  active,
+  setActive,
+}: {
+  fill: number;
+  setFill: (n: number) => void;
+  active: TopicId;
+  setActive: (t: TopicId) => void;
+}) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cartonRef = useRef<HTMLDivElement>(null);
+  const chocoRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const [touched, setTouched] = useState(false);
+
+  const setFromPointer = (clientY: number) => {
+    const r = cartonRef.current!.getBoundingClientRect();
+    const rel = (clientY - r.top) / r.height; // 0 top → 1 bottom
+    const f = 1 - (rel - 0.3) / 0.7; // liquid spans 30% → 100% of the svg height
+    setFill(Math.min(1, Math.max(0, f)));
+    setTouched(true);
+  };
+
+  const onStageMove = (e: React.PointerEvent) => {
+    if (dragging.current) setFromPointer(e.clientY);
+    if (reduced() || e.pointerType !== "mouse") return;
+    const r = stageRef.current!.getBoundingClientRect();
+    const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+    const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
+    gsap.to(chocoRef.current, { x: nx * 26, y: ny * 20, duration: 0.8, ease: "power3.out", overwrite: "auto" });
+  };
+
+  const grams = Math.round(fill * PROTEIN_G);
+
+  const spots: { id: TopicId; label: string; style: React.CSSProperties }[] = [
+    { id: "protein", label: "Protein", style: { left: "4%", top: "20%" } },
+    { id: "flavor", label: "Flavor", style: { right: "2%", top: "48%" } },
+    { id: "carton", label: "Carton size", style: { left: "6%", bottom: "12%" } },
+  ];
+
   return (
-    <span className={`block overflow-hidden py-[0.06em] ${className}`} aria-hidden="true">
-      {text.split("").map((char, i) => (
-        <span key={i} className="bn-char inline-block will-change-transform">
-          {char === " " ? "\u00A0" : char}
+    <div
+      ref={stageRef}
+      onPointerMove={onStageMove}
+      className="relative mx-auto aspect-square w-full max-w-[560px] select-none"
+    >
+      {/* Big number behind everything */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center font-black leading-none tracking-tighter"
+      >
+        <span className="text-[min(46vw,18rem)]" style={outline}>
+          {grams}
         </span>
-      ))}
-    </span>
+        <span className="mb-[6%] self-end text-[min(14vw,5rem)] text-[#ce9664]">g</span>
+      </div>
+
+      {/* Chocolate, floating and reactive */}
+      <div
+        ref={chocoRef}
+        className="pointer-events-none absolute -right-2 bottom-[6%] z-20 w-28 md:w-40"
+        style={{ transform: active === "flavor" ? "scale(1.18)" : "scale(1)", transition: "transform 500ms cubic-bezier(.2,.8,.2,1)" }}
+      >
+        <img
+          src="/images/ingredients/chocolate.png"
+          alt=""
+          className="bn-choc w-full object-contain drop-shadow-[0_24px_30px_rgba(0,0,0,0.55)]"
+        />
+      </div>
+
+      {/* Draggable carton */}
+      <div
+        ref={cartonRef}
+        role="presentation"
+        onPointerDown={(e) => {
+          dragging.current = true;
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          setFromPointer(e.clientY);
+        }}
+        onPointerUp={() => (dragging.current = false)}
+        onPointerCancel={() => (dragging.current = false)}
+        className="absolute left-1/2 top-1/2 z-10 h-[78%] -translate-x-1/2 -translate-y-1/2 cursor-ns-resize touch-none"
+        style={{ aspectRatio: "120 / 200" }}
+      >
+        <Carton id="bn-hero" fill={fill} className="h-full w-full drop-shadow-[0_30px_50px_rgba(0,0,0,0.5)]" />
+      </div>
+
+      {/* Hotspots */}
+      {spots.map((s) => {
+        const on = active === s.id;
+        return (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => setActive(s.id)}
+            aria-pressed={on}
+            style={s.style}
+            className={`absolute z-30 flex items-center gap-2 rounded-full border py-2 pl-2 pr-4 text-sm font-semibold backdrop-blur transition-all duration-300 ${focusRing} ${
+              on
+                ? "border-[#f0b980] bg-[#ce9664] text-[#21130f]"
+                : "border-[#ce9664]/60 bg-[#21130f]/70 text-[#f8edda] hover:border-[#f0b980]"
+            }`}
+          >
+            <span className="relative flex h-3 w-3">
+              {!on && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#ce9664] opacity-70" />}
+              <span className={`relative inline-flex h-3 w-3 rounded-full ${on ? "bg-[#21130f]" : "bg-[#ce9664]"}`} />
+            </span>
+            {s.label}
+          </button>
+        );
+      })}
+
+      {/* Hint */}
+      {!touched && (
+        <p className="pointer-events-none absolute inset-x-0 bottom-0 z-30 text-center text-sm font-semibold text-[#f0b980]">
+          Drag the carton up and down to fill it
+        </p>
+      )}
+    </div>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  Topic rows (accordion), reacting to the stage                      */
+/* ------------------------------------------------------------------ */
+function TopicRows({ active, setActive, fill }: { active: TopicId; setActive: (t: TopicId) => void; fill: number }) {
+  const [serve, setServe] = useState(SERVE_STYLES[0].id);
+  const serveItem = SERVE_STYLES.find((s) => s.id === serve)!;
+  const ml = Math.round(fill * VOLUME_ML);
+  const grams = fill * PROTEIN_G;
+
+  const rows: { id: TopicId; title: string; teaser: string; body: React.ReactNode }[] = [
+    {
+      id: "protein",
+      title: `${PROTEIN_G} g of protein`,
+      teaser: "In every single carton",
+      body: (
+        <>
+          <p className="max-w-md text-base leading-7 text-[#e3d0ba]">
+            Designed for your everyday nutrition routine. The carton on the left is your measuring cup.
+          </p>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:max-w-md">
+            <div className="rounded-2xl bg-[#21130f] p-4">
+              <p className="text-3xl font-black text-[#f5e4d1]">
+                <AnimatedNumber value={grams} decimals={1} /> g
+              </p>
+              <p className="mt-1 text-xs text-[#bda999]">in the amount shown</p>
+            </div>
+            <div className="rounded-2xl bg-[#21130f] p-4">
+              <p className="text-3xl font-black text-[#f5e4d1]">{PROTEIN_PER_100ML.toFixed(1)} g</p>
+              <p className="mt-1 text-xs text-[#bda999]">per 100 ml</p>
+            </div>
+          </div>
+        </>
+      ),
+    },
+    {
+      id: "flavor",
+      title: "Double chocolate",
+      teaser: "Rich, and easy to drink",
+      body: (
+        <>
+          <p className="max-w-md text-base leading-7 text-[#e3d0ba]">
+            A rich chocolate-inspired flavor for a satisfying drinking experience. How will you have it?
+          </p>
+          <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Ways to enjoy it">
+            {SERVE_STYLES.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setServe(s.id)}
+                aria-pressed={serve === s.id}
+                className={`rounded-full border px-4 py-2 text-sm transition-colors ${focusRing} ${
+                  serve === s.id
+                    ? "border-[#ce9664] bg-[#ce9664] font-semibold text-[#21130f]"
+                    : "border-[#755039] text-[#f8edda] hover:border-[#f0b980]"
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <p key={serveItem.id} aria-live="polite" className="bn-fade mt-4 max-w-md rounded-2xl bg-[#21130f] p-4 text-sm leading-7 text-[#f0dfc9]">
+            {serveItem.text}
+          </p>
+        </>
+      ),
+    },
+    {
+      id: "carton",
+      title: `${VOLUME_ML} ml carton`,
+      teaser: "Ready to enjoy anywhere",
+      body: (
+        <>
+          <p className="max-w-md text-base leading-7 text-[#e3d0ba]">
+            A convenient carton that fits easily into your everyday routine. Use the slider if you prefer not to drag.
+          </p>
+          <div className="mt-5 max-w-md rounded-2xl bg-[#21130f] p-4">
+            <label htmlFor="bn-fill" className="flex justify-between text-sm font-semibold">
+              <span>Amount</span>
+              <span className="text-[#ce9664]">{ml} ml</span>
+            </label>
+            <input
+              id="bn-fill"
+              type="range"
+              min={0}
+              max={VOLUME_ML}
+              step={10}
+              value={ml}
+              onChange={(e) => (document.dispatchEvent(new CustomEvent("bn-fill", { detail: Number(e.target.value) / VOLUME_ML })), undefined)}
+              className="mt-3 h-2 w-full cursor-pointer accent-[#ce9664]"
+            />
+          </div>
+        </>
+      ),
+    },
+  ];
+
+  return (
+    <div className="divide-y divide-[#755039]/50 border-y border-[#755039]/50">
+      {rows.map((r) => {
+        const on = active === r.id;
+        return (
+          <div key={r.id}>
+            <h3>
+              <button
+                type="button"
+                id={`bn-h-${r.id}`}
+                aria-expanded={on}
+                aria-controls={`bn-p-${r.id}`}
+                onClick={() => setActive(r.id)}
+                className={`group flex w-full items-center justify-between gap-4 py-6 text-left ${focusRing}`}
+              >
+                <span>
+                  <span
+                    className={`block text-3xl font-black leading-none tracking-tight transition-colors duration-300 md:text-5xl ${
+                      on ? "text-[#f5e4d1]" : "text-[#8d6a50] group-hover:text-[#d9b48e]"
+                    }`}
+                  >
+                    {r.title}
+                  </span>
+                  <span className="mt-2 block text-sm text-[#bda999]">{r.teaser}</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border text-2xl transition-all duration-300 ${
+                    on ? "rotate-45 border-[#ce9664] bg-[#ce9664] text-[#21130f]" : "border-[#755039] text-[#ce9664]"
+                  }`}
+                >
+                  +
+                </span>
+              </button>
+            </h3>
+            <div
+              id={`bn-p-${r.id}`}
+              role="region"
+              aria-labelledby={`bn-h-${r.id}`}
+              className="grid transition-[grid-template-rows] duration-500 ease-out"
+              style={{ gridTemplateRows: on ? "1fr" : "0fr" }}
+            >
+              <div className="overflow-hidden">
+                <div className="pb-7">{on && r.body}</div>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Planner (color-blocked, light surface)                             */
+/* ------------------------------------------------------------------ */
+function Planner() {
+  const [goal, setGoal] = useState(90);
+  const [cartons, setCartons] = useState(2);
+  const [moment, setMoment] = useState(MOMENTS[0].id);
+
+  const grams = cartons * PROTEIN_G;
+  const ml = cartons * VOLUME_ML;
+  const pct = Math.min(100, Math.round((grams / goal) * 100));
+  const remaining = Math.max(0, goal - grams);
+  const needed = Math.ceil(goal / PROTEIN_G);
+  const mo = MOMENTS.find((m) => m.id === moment)!;
+
+  const dFocus =
+    "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#21130f]";
+
+  return (
+    <div className="relative overflow-hidden bg-[#ce9664] px-6 py-20 text-[#21130f] md:px-16 md:py-28">
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-6 -top-10 select-none text-[16rem] font-black leading-none md:text-[26rem]"
+        style={outlineDark}
+      >
+        {cartons}×
+      </span>
+
+      <div className="relative mx-auto max-w-6xl">
+        <h2 className="max-w-2xl text-4xl font-black leading-[1.02] tracking-[-0.04em] md:text-6xl">
+          How many cartons fill your day?
+        </h2>
+        <p className="mt-4 max-w-lg text-base leading-7 text-[#3b2316]">
+          Tap the cartons you plan to drink. Set your own protein goal and watch the total.
+        </p>
+
+        <div className="mt-12 grid gap-10 lg:grid-cols-[1.1fr_1fr]">
+          <div className="space-y-9">
+            {/* Cartons */}
+            <div>
+              <p id="bn-c-label" className="text-sm font-bold">Cartons today</p>
+              <div className="mt-3 flex gap-3 md:gap-4" role="group" aria-labelledby="bn-c-label">
+                {[1, 2, 3, 4].map((n) => {
+                  const on = n <= cartons;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setCartons(n === cartons ? n - 1 : n)}
+                      aria-pressed={on}
+                      aria-label={`${n} ${n === 1 ? "carton" : "cartons"}`}
+                      className={`flex h-32 w-20 items-end justify-center rounded-2xl border-2 border-[#21130f] pb-2 transition-all duration-300 md:h-40 md:w-24 ${dFocus} ${
+                        on ? "-translate-y-2 bg-[#21130f] shadow-[0_10px_0_#21130f33]" : "bg-transparent hover:-translate-y-1"
+                      }`}
+                    >
+                      <Carton id={`bn-plan-${n}`} fill={on ? 1 : 0} className="h-[88%] w-auto" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Goal */}
+            <div>
+              <p id="bn-g-label" className="text-sm font-bold">Your daily protein goal</p>
+              <div className="mt-3 flex items-center gap-3" role="group" aria-labelledby="bn-g-label">
+                <button
+                  type="button"
+                  aria-label="Lower goal by 10 grams"
+                  onClick={() => setGoal((g) => Math.max(30, g - 10))}
+                  className={`h-12 w-12 rounded-full border-2 border-[#21130f] text-2xl font-bold transition-colors hover:bg-[#21130f] hover:text-[#ce9664] ${dFocus}`}
+                >
+                  −
+                </button>
+                <p className="min-w-[7rem] text-center text-5xl font-black tabular-nums">
+                  {goal}
+                  <span className="ml-1 text-xl font-bold">g</span>
+                </p>
+                <button
+                  type="button"
+                  aria-label="Raise goal by 10 grams"
+                  onClick={() => setGoal((g) => Math.min(250, g + 10))}
+                  className={`h-12 w-12 rounded-full border-2 border-[#21130f] text-2xl font-bold transition-colors hover:bg-[#21130f] hover:text-[#ce9664] ${dFocus}`}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            {/* Moment */}
+            <div>
+              <p id="bn-m-label" className="text-sm font-bold">When will you drink it?</p>
+              <div className="mt-3 flex flex-wrap gap-2" role="group" aria-labelledby="bn-m-label">
+                {MOMENTS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMoment(m.id)}
+                    aria-pressed={moment === m.id}
+                    className={`rounded-full border-2 border-[#21130f] px-4 py-2 text-sm font-semibold transition-colors ${dFocus} ${
+                      moment === m.id ? "bg-[#21130f] text-[#f8edda]" : "hover:bg-[#21130f]/10"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <p aria-live="polite" className="mt-3 text-sm text-[#3b2316]">{mo.note}</p>
+            </div>
+          </div>
+
+          {/* Result */}
+          <div className="self-start rounded-[2rem] bg-[#21130f] p-7 text-[#f8edda] md:p-9">
+            <p className="font-black leading-none">
+              <span className="text-8xl tracking-tighter text-[#f5e4d1] md:text-9xl">
+                <AnimatedNumber value={grams} />
+              </span>
+              <span className="ml-1 text-4xl text-[#ce9664]">g</span>
+            </p>
+            <p className="mt-2 text-sm text-[#bda999]">
+              protein from cartons, in <span className="font-semibold text-[#f8edda]"><AnimatedNumber value={ml} /> ml</span>
+            </p>
+
+            <div className="mt-7 flex justify-between text-sm">
+              <span className="font-semibold">Goal covered</span>
+              <span className="tabular-nums text-[#ce9664]">{pct}%</span>
+            </div>
+            <div
+              className="mt-2 h-4 overflow-hidden rounded-full bg-[#ce9664]/20"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={pct}
+              aria-label="Share of daily protein goal covered"
+            >
+              <div className="h-full rounded-full bg-[#ce9664]" style={{ width: `${pct}%`, transition: "width 600ms cubic-bezier(.2,.8,.2,1)" }} />
+            </div>
+
+            <p aria-live="polite" className="mt-4 text-base leading-7 text-[#f0dfc9]">
+              {cartons === 0
+                ? "Tap a carton to start."
+                : remaining === 0
+                ? "Your goal is covered by cartons alone."
+                : `${remaining} g left to get from meals and snacks.`}
+            </p>
+            <p className="mt-5 border-t border-[#755039]/50 pt-4 text-xs leading-6 text-[#bda999]">
+              Reaching {goal} g with cartons alone takes {needed} {needed === 1 ? "carton" : "cartons"}. This is a simple
+              calculator, not nutrition advice.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Section                                                            */
+/* ------------------------------------------------------------------ */
 export default function BenefitsSection() {
-  const sectionRef = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLElement>(null);
+  const [fill, setFill] = useState(1);
+  const [active, setActive] = useState<TopicId>("protein");
+
+  // lets the slider inside the accordion drive the hero carton
+  useEffect(() => {
+    const h = (e: Event) => setFill((e as CustomEvent<number>).detail);
+    document.addEventListener("bn-fill", h);
+    return () => document.removeEventListener("bn-fill", h);
+  }, []);
 
   useEffect(() => {
-    const section = sectionRef.current;
+    const section = ref.current;
     if (!section) return;
-
     const mm = gsap.matchMedia();
-
     mm.add(
       "(prefers-reduced-motion: no-preference)",
       () => {
-        const proteinEl = section.querySelector<HTMLElement>(".bn-protein")!;
-        const ringEl = section.querySelector<SVGCircleElement>(".bn-ring")!;
-        const mlEl = section.querySelector<HTMLElement>(".bn-ml")!;
-        const liquidEl = section.querySelector<SVGGElement>(".bn-liquid")!;
-
-        // Start states for the meters (the markup holds the final values for reduced motion)
-        proteinEl.textContent = "0";
-        mlEl.textContent = "0";
-        gsap.set(ringEl, { strokeDashoffset: RING_LENGTH });
-        gsap.set(liquidEl, { y: 200 });
-
-        /* ---------------- Intro ---------------- */
+        // The one orchestrated entrance: headline lines, then the carton rising
         gsap
-          .timeline({
-            defaults: { ease: "power3.out" },
-            scrollTrigger: { trigger: section, start: "top 70%", once: true },
-          })
-          .from(".bn-label", { y: 20, autoAlpha: 0, duration: 0.6 })
-          .from(".bn-char", { yPercent: 115, rotate: 6, autoAlpha: 0, stagger: 0.035, duration: 0.8 }, "-=0.3")
-          .from(".bn-intro", { y: 30, autoAlpha: 0, duration: 0.7 }, "-=0.5");
+          .timeline({ defaults: { ease: "power3.out" }, scrollTrigger: { trigger: section, start: "top 65%", once: true } })
+          .from(".bn-line", { yPercent: 110, duration: 0.9, stagger: 0.12 })
+          .from(".bn-stage", { y: 60, autoAlpha: 0, duration: 0.9 }, "-=0.5")
+          .from(".bn-rows", { x: 40, autoAlpha: 0, duration: 0.8 }, "-=0.6");
 
-        /* ---------------- Bento tiles + meters ---------------- */
-        const meters = { protein: 0, ml: 0 };
-
-        gsap
-          .timeline({
-            defaults: { ease: "power3.out" },
-            scrollTrigger: { trigger: ".bn-grid", start: "top 80%", once: true },
-          })
-          .fromTo(
-            ".bn-tile",
-            { y: 90, scale: 0.92, autoAlpha: 0, clipPath: "inset(12% 12% 12% 12% round 24px)" },
-            {
-              y: 0,
-              scale: 1,
-              autoAlpha: 1,
-              clipPath: "inset(0% 0% 0% 0% round 24px)",
-              stagger: 0.15,
-              duration: 1,
-              clearProps: "clipPath",
-            }
-          )
-          .to(
-            meters,
-            {
-              protein: 1,
-              duration: 2,
-              ease: "power2.out",
-              onUpdate: () => {
-                proteinEl.textContent = String(Math.round(30 * meters.protein));
-                gsap.set(ringEl, { strokeDashoffset: RING_LENGTH * (1 - meters.protein) });
-              },
-            },
-            "-=0.6"
-          )
-          .to(
-            meters,
-            {
-              ml: 1,
-              duration: 2.2,
-              ease: "power2.out",
-              onUpdate: () => {
-                mlEl.textContent = String(Math.round(330 * meters.ml));
-                gsap.set(liquidEl, { y: gsap.utils.interpolate(200, 60, meters.ml) });
-              },
-            },
-            "<0.2"
-          );
-
-        /* ---------------- Ambient loops ---------------- */
-        gsap.to(".bn-ticks", { rotation: 360, svgOrigin: "100 100", duration: 40, repeat: -1, ease: "none" });
         gsap.to(".bn-wave-front", { x: -60, duration: 2.2, repeat: -1, ease: "none" });
         gsap.fromTo(".bn-wave-back", { x: -60 }, { x: 0, duration: 3, repeat: -1, ease: "none" });
-        gsap.to(".bn-choc", { y: -16, rotation: 10, duration: 2.8, repeat: -1, yoyo: true, ease: "sine.inOut" });
-        gsap.to(".bn-glow", { x: 60, y: 40, duration: 8, repeat: -1, yoyo: true, ease: "sine.inOut" });
-
-        gsap.to(".bn-marq-1", { xPercent: -50, duration: 24, repeat: -1, ease: "none" });
-        gsap.fromTo(".bn-marq-2", { xPercent: -50 }, { xPercent: 0, duration: 28, repeat: -1, ease: "none" });
-
-        /* ---------------- Tile hover: spotlight, tilt, inner parallax (mouse only) ---------------- */
-        const cleanups: Array<() => void> = [];
-
-        if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
-          gsap.utils.toArray<HTMLElement>(".bn-tile").forEach((tile) => {
-            gsap.set(tile, { transformPerspective: 1000 });
-            const rx = gsap.quickTo(tile, "rotationX", { duration: 0.6, ease: "power3" });
-            const ry = gsap.quickTo(tile, "rotationY", { duration: 0.6, ease: "power3" });
-            const deps = gsap.utils.toArray<HTMLElement>("[data-depth]", tile).map((el) => ({
-              depth: Number(el.dataset.depth),
-              qx: gsap.quickTo(el, "x", { duration: 0.8, ease: "power3" }),
-              qy: gsap.quickTo(el, "y", { duration: 0.8, ease: "power3" }),
-            }));
-
-            const onMove = (e: PointerEvent) => {
-              const r = tile.getBoundingClientRect();
-              const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
-              const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
-              tile.style.setProperty("--mx", `${e.clientX - r.left}px`);
-              tile.style.setProperty("--my", `${e.clientY - r.top}px`);
-              ry(nx * 5);
-              rx(-ny * 5);
-              deps.forEach(({ depth, qx, qy }) => {
-                qx(nx * depth);
-                qy(ny * depth);
-              });
-            };
-            const onLeave = () => {
-              rx(0);
-              ry(0);
-              deps.forEach(({ qx, qy }) => {
-                qx(0);
-                qy(0);
-              });
-            };
-
-            tile.addEventListener("pointermove", onMove);
-            tile.addEventListener("pointerleave", onLeave);
-            cleanups.push(() => {
-              tile.removeEventListener("pointermove", onMove);
-              tile.removeEventListener("pointerleave", onLeave);
-            });
-          });
-        }
-
-        return () => cleanups.forEach((fn) => fn());
+        gsap.to(".bn-choc", { y: -14, rotation: 9, duration: 2.8, repeat: -1, yoyo: true, ease: "sine.inOut" });
+        gsap.to(".bn-marq-1", { xPercent: -50, duration: 26, repeat: -1, ease: "none" });
+        gsap.fromTo(".bn-marq-2", { xPercent: -50 }, { xPercent: 0, duration: 30, repeat: -1, ease: "none" });
       },
       section
     );
-
     return () => mm.revert();
   }, []);
 
-  const tile =
-    "bn-tile group relative overflow-hidden rounded-3xl border border-[#755039]/40 bg-[#2c1b14]/70 transition-colors duration-500 hover:border-[#e0a56d]/70";
-  const spotlight = {
-    background:
-      "radial-gradient(420px circle at var(--mx, 50%) var(--my, 50%), rgba(201,139,85,0.16), transparent 60%)",
-  };
-
   return (
-    <section
-      id="benefits"
-      ref={sectionRef}
-      className="relative overflow-hidden bg-[#21130f] px-6 py-24 text-[#f8edda] md:px-16 md:py-36"
-    >
-      {/* Background glows */}
-      <div className="bn-glow pointer-events-none absolute right-0 top-20 h-80 w-80 rounded-full bg-[#9a512a]/15 blur-[120px]" />
-      <div className="pointer-events-none absolute bottom-10 left-0 h-72 w-72 rounded-full bg-[#9a512a]/10 blur-[120px]" />
+    <section id="benefits" ref={ref} className="relative overflow-hidden bg-[#21130f] text-[#f8edda]">
+      <style>{`
+        @keyframes bn-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+        .bn-fade { animation: bn-fade 300ms ease-out; }
+        @media (prefers-reduced-motion: reduce) { .bn-fade { animation: none; } }
+      `}</style>
 
-      <div className="relative z-10 mx-auto max-w-7xl">
-        {/* Header */}
-        <div className="grid items-end gap-8 md:grid-cols-[1.5fr_1fr]">
-          <div>
-            <p className="bn-label mb-6 text-xs uppercase tracking-[0.45em] text-[#ce9664]">
-              Designed for your everyday routine
-            </p>
-            <h2
-              aria-label="More than just a shake."
-              className="text-5xl font-black leading-[0.95] tracking-[-0.05em] md:text-8xl"
-            >
-              <SplitLine text="MORE THAN" />
-              <SplitLine text="JUST A SHAKE." className="text-[#ce9664]" />
-            </h2>
-          </div>
-          <p className="bn-intro max-w-sm text-sm leading-relaxed text-[#bda999] md:text-base">
-            Great flavor meets convenient nutrition. Discover what makes every carton special.
-          </p>
-        </div>
+      {/* Part 1: stage */}
+      <div className="relative px-6 pb-20 pt-20 md:px-16 md:pb-28 md:pt-32">
+        <div className="pointer-events-none absolute right-0 top-20 h-96 w-96 rounded-full bg-[#9a512a]/20 blur-[130px]" />
 
-        {/* Bento grid */}
-        <div className="bn-grid mt-16 grid grid-cols-1 gap-5 lg:grid-cols-6">
-          {/* 01 Protein (with counter + ring) */}
-          <div className={`${tile} flex min-h-[420px] flex-col justify-between p-8 md:p-10 lg:col-span-4`}>
-            <div className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-500 group-hover:opacity-100" style={spotlight} />
+        <div className="relative mx-auto max-w-6xl">
+          <h2 className="text-5xl font-black leading-[0.95] tracking-[-0.05em] md:text-8xl">
+            <span className="block overflow-hidden py-[0.05em]"><span className="bn-line block">More than</span></span>
+            <span className="block overflow-hidden py-[0.05em] text-[#ce9664]"><span className="bn-line block">just a shake.</span></span>
+          </h2>
 
-            <div className="relative flex items-start justify-between">
-              <span className="text-sm tracking-widest text-[#c58a58]">01</span>
-              <p className="text-xs uppercase tracking-[0.4em] text-[#c9976d]">Protein in every carton</p>
+          <div className="mt-14 grid items-center gap-12 lg:grid-cols-[1.05fr_1fr]">
+            <div className="bn-stage">
+              <Stage fill={fill} setFill={setFill} active={active} setActive={setActive} />
             </div>
-
-            <div className="relative my-6 flex items-center justify-between">
-              <p className="font-black leading-none">
-                <span className="bn-protein text-[7rem] tracking-tighter text-[#f5e4d1] md:text-[11rem]">30</span>
-                <span className="text-5xl font-bold text-[#ce9664] md:text-7xl">g</span>
-              </p>
-
-              <div data-depth="14" className="hidden h-56 w-56 shrink-0 sm:block md:h-72 md:w-72">
-                <svg viewBox="0 0 200 200" className="h-full w-full" aria-hidden="true">
-                  <circle cx="100" cy="100" r="98" fill="none" stroke="#ce9664" strokeOpacity="0.45" strokeWidth="2" strokeDasharray="1 9" className="bn-ticks" />
-                  <circle cx="100" cy="100" r="90" fill="none" stroke="#c58a58" strokeOpacity="0.18" strokeWidth="6" />
-                  <circle
-                    className="bn-ring"
-                    cx="100"
-                    cy="100"
-                    r="90"
-                    fill="none"
-                    stroke="#ce9664"
-                    strokeWidth="6"
-                    strokeLinecap="round"
-                    strokeDasharray={RING_LENGTH}
-                    strokeDashoffset="0"
-                    transform="rotate(-90 100 100)"
-                  />
-                </svg>
-              </div>
-            </div>
-
-            <div className="relative">
-              <Chip>30G PROTEIN</Chip>
-              <h3 className="mb-3 mt-4 text-xl font-bold tracking-tight transition-colors group-hover:text-[#e0ae7c] md:text-2xl">
-                POWERFUL PROTEIN
-              </h3>
-              <p className="max-w-lg text-sm leading-7 text-[#bda999]">
-                30 grams of protein in every carton, designed for your everyday nutrition routine.
-              </p>
-            </div>
-          </div>
-
-          {/* 02 Double chocolate */}
-          <div className={`${tile} flex min-h-[420px] flex-col justify-between p-8 md:p-10 lg:col-span-2`}>
-            <div className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-500 group-hover:opacity-100" style={spotlight} />
-
-            {/* Giant 2× behind everything */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-12 -right-4 select-none text-[14rem] font-black leading-none"
-              style={outline}
-            >
-              2×
-            </span>
-
-            <div className="relative flex items-start justify-between">
-              <span className="text-sm tracking-widest text-[#c58a58]">02</span>
-            </div>
-
-            <div data-depth="18" className="relative mx-auto w-36 md:w-44">
-              <img
-                src="/images/ingredients/chocolate.png"
-                alt=""
-                className="bn-choc w-full object-contain drop-shadow-[0_20px_30px_rgba(0,0,0,0.5)]"
-              />
-            </div>
-
-            <div className="relative">
-              <Chip>RICH FLAVOR</Chip>
-              <h3 className="mb-3 mt-4 text-xl font-bold tracking-tight transition-colors group-hover:text-[#e0ae7c] md:text-2xl">
-                DOUBLE CHOCOLATE
-              </h3>
-              <p className="text-sm leading-7 text-[#bda999]">
-                A rich chocolate-inspired flavor for a satisfying drinking experience.
-              </p>
-            </div>
-          </div>
-
-          {/* 03 Ready to enjoy (liquid-filling carton) */}
-          <div className={`${tile} flex min-h-[380px] flex-col justify-between gap-6 p-8 md:flex-row md:items-center md:p-10 lg:col-span-3`}>
-            <div className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-500 group-hover:opacity-100" style={spotlight} />
-
-            <div className="relative flex flex-col justify-between self-stretch">
-              <span className="text-sm tracking-widest text-[#c58a58]">03</span>
-              <div className="mt-10">
-                <Chip>330ML CARTON</Chip>
-                <h3 className="mb-3 mt-4 text-xl font-bold tracking-tight transition-colors group-hover:text-[#e0ae7c] md:text-2xl">
-                  READY TO ENJOY
-                </h3>
-                <p className="max-w-xs text-sm leading-7 text-[#bda999]">
-                  A convenient 330ml carton that fits easily into your everyday routine.
-                </p>
-              </div>
-            </div>
-
-            <div data-depth="10" className="relative mx-auto shrink-0">
-              <svg viewBox="0 0 120 200" className="h-56 w-auto md:h-72" aria-hidden="true">
-                <defs>
-                  <clipPath id="bn-carton-clip">
-                    <path d={CARTON_PATH} />
-                  </clipPath>
-                  <linearGradient id="bn-liquid-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#c98b55" />
-                    <stop offset="100%" stopColor="#6b3a1f" />
-                  </linearGradient>
-                </defs>
-
-                <path d={CARTON_PATH} fill="rgba(248,237,218,0.04)" />
-                <g clipPath="url(#bn-carton-clip)">
-                  <g className="bn-liquid" transform="translate(0 60)">
-                    <g opacity="0.5" transform="translate(0 -5)">
-                      <path className="bn-wave-back" d={WAVE_PATH} fill="url(#bn-liquid-fill)" />
-                    </g>
-                    <path className="bn-wave-front" d={WAVE_PATH} fill="url(#bn-liquid-fill)" />
-                  </g>
-                  <rect x="30" y="52" width="6" height="120" rx="3" fill="#f8edda" opacity="0.08" />
-                </g>
-                <path d="M20,40 H100" stroke="#d4a477" strokeOpacity="0.35" />
-                <path d={CARTON_PATH} fill="none" stroke="#d4a477" strokeOpacity="0.65" strokeWidth="2" strokeLinejoin="round" />
-              </svg>
-
-              <p className="pointer-events-none absolute inset-x-0 top-[62%] text-center font-black text-[#f8edda] drop-shadow-[0_2px_6px_rgba(0,0,0,0.5)]">
-                <span className="bn-ml text-4xl">330</span>
-                <span className="ml-0.5 text-base">ml</span>
-              </p>
-            </div>
-          </div>
-
-          {/* Marquee tile */}
-          <div className={`${tile} flex min-h-[380px] flex-col justify-center gap-4 lg:col-span-3`}>
-            <div className="pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-500 group-hover:opacity-100" style={spotlight} />
-
-            <div className="bn-marq-1 relative flex w-max whitespace-nowrap">
-              {[0, 1].map((k) => (
-                <span
-                  key={k}
-                  aria-hidden={k === 1}
-                  className="pr-10 text-6xl font-black tracking-tight text-[#ce9664] md:text-8xl"
-                >
-                  PROTEIN. PURE ENERGY.
-                </span>
-              ))}
-            </div>
-            <div className="bn-marq-2 relative flex w-max whitespace-nowrap">
-              {[0, 1].map((k) => (
-                <span
-                  key={k}
-                  aria-hidden="true"
-                  className="pr-10 text-6xl font-black tracking-tight md:text-8xl"
-                  style={outline}
-                >
-                  PROTEIN. PURE ENERGY.
-                </span>
-              ))}
+            <div className="bn-rows">
+              <TopicRows active={active} setActive={setActive} fill={fill} />
             </div>
           </div>
         </div>
       </div>
+
+      {/* Marquee band */}
+      <div aria-hidden="true" className="relative -my-2 -rotate-2 overflow-hidden bg-[#f8edda] py-4 text-[#21130f]">
+        <div className="bn-marq-1 flex w-max whitespace-nowrap">
+          {[0, 1].map((k) => (
+            <span key={k} className="pr-10 text-5xl font-black tracking-tight md:text-7xl">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <span key={i}>{PROTEIN_G} g protein ✦ Double chocolate ✦ {VOLUME_ML} ml ✦ Ready to drink ✦ </span>
+              ))}
+            </span>
+          ))}
+        </div>
+        <div className="bn-marq-2 mt-1 flex w-max whitespace-nowrap">
+          {[0, 1].map((k) => (
+            <span key={k} className="pr-10 text-5xl font-black tracking-tight md:text-7xl" style={outlineDark}>
+              {Array.from({ length: 3 }).map((_, i) => (
+                <span key={i}>Protein. Pure energy. ✦ Protein. Pure energy. ✦ </span>
+              ))}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Part 2: planner */}
+      <Planner />
     </section>
   );
 }

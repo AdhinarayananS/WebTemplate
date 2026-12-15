@@ -32,18 +32,16 @@ const CALLOUTS = [
 
 const PARTICLE_COUNT = 14;
 
-/* Lightning bolts. Coordinates are in a 1000 x 1000 box; every bolt ends at
-   the centre (500, 500) where the ingredients blend. Extra "M..." segments are
-   small branches/forks.
-   groups: a = first zap, b = second zap, c = aftershock */
+/* Lightning bolts (reduced to three clean bolts, no side forks).
+   Coordinates are in a 1000 x 1000 box; every bolt ends at the centre (500, 500).
+   groups:
+     a   = the single small build-up zap (left bolt)
+     b   = right bolt, only used together with the others in the big strike
+     big = top bolt, only used in the big strike */
 const BOLTS = [
-  { group: "a", d: "M180,-20 L262,118 L214,158 L322,298 L288,330 L402,430 L378,456 L500,500 M262,118 L330,150 L318,196" },
-  { group: "a", d: "M820,-20 L738,112 L786,152 L690,292 L722,322 L608,430 L632,456 L500,500 M786,152 L720,205 L735,250" },
-  { group: "b", d: "M-20,380 L112,412 L98,442 L242,472 L226,502 L372,490 L358,516 L500,500" },
-  { group: "b", d: "M1020,620 L888,592 L902,560 L760,542 L776,514 L640,522 L652,494 L500,500" },
-  { group: "b", d: "M500,-20 L468,120 L524,200 L458,322 L512,402 L484,456 L500,500 M524,200 L590,240 L585,290" },
-  { group: "c", d: "M300,1020 L362,880 L330,848 L422,720 L394,690 L470,590 L500,500" },
-  { group: "c", d: "M720,1020 L660,890 L694,860 L600,730 L628,700 L540,600 L500,500" },
+  { group: "a", d: "M180,-20 L262,118 L214,158 L322,298 L288,330 L402,430 L378,456 L500,500" },
+  { group: "b", d: "M820,-20 L738,112 L786,152 L690,292 L722,322 L608,430 L632,456 L500,500" },
+  { group: "big", d: "M500,-20 L468,120 L524,200 L458,322 L512,402 L484,456 L500,500" },
 ] as const;
 
 function SplitLine({ text, className = "" }: { text: string; className?: string }) {
@@ -84,11 +82,12 @@ export default function IngredientSection() {
         gsap.set(".bolt-path", { autoAlpha: 0 });
         gsap.set(".thunder-flash", { autoAlpha: 0 });
 
-        /* One lightning strike = bolts draw in, screen flickers white,
-           the content shakes, then everything fades out.
-           These are TIME-based mini timelines (not scrubbed), so the flash
-           and flicker stay crisp no matter how fast the user scrolls.
-           The scroll timeline just triggers them at the right moment. */
+        /* One lightning strike = bolts draw in, a single soft flash, a tiny
+           shake, then everything fades out. TIME-based mini timeline (not
+           scrubbed), so it stays crisp however fast the user scrolls.
+           Limited to TWO strikes in the whole section:
+             1. a small zap while the ingredients converge
+             2. one bigger strike at the burst                                */
         const makeStrike = (selector: string, peak: number, amp: number) => {
           const s = gsap.timeline({ paused: true });
 
@@ -98,46 +97,42 @@ export default function IngredientSection() {
               strokeDashoffset: (_i: number, el: Element) => Number((el as SVGElement).dataset.len),
               autoAlpha: 1,
             },
-            { strokeDashoffset: 0, duration: 0.14, ease: "none", immediateRender: false },
+            { strokeDashoffset: 0, duration: 0.16, ease: "none", immediateRender: false },
             0
           )
-            // flicker: bright, dim, bright, fade
+            // one soft flash: quick rise, slower fade (no flicker)
             .fromTo(
               ".thunder-flash",
               { autoAlpha: 0 },
-              { autoAlpha: peak, duration: 0.04, ease: "none", immediateRender: false },
-              0.06
+              { autoAlpha: peak, duration: 0.05, ease: "none", immediateRender: false },
+              0.08
             )
-            .to(".thunder-flash", { autoAlpha: peak * 0.15, duration: 0.06, ease: "none" }, 0.1)
-            .to(".thunder-flash", { autoAlpha: peak * 0.85, duration: 0.04, ease: "none" }, 0.16)
-            .to(".thunder-flash", { autoAlpha: 0, duration: 0.5, ease: "power2.out" }, 0.2)
-            // jolt the whole scene
+            .to(".thunder-flash", { autoAlpha: 0, duration: 0.45, ease: "power2.out" }, 0.13)
+            // very small jolt of the scene
             .to(
               ".thunder-shake",
               {
                 keyframes: {
-                  x: [0, -amp, amp, -amp * 0.7, amp * 0.5, 0],
-                  y: [0, amp * 0.5, -amp * 0.8, amp * 0.5, -amp * 0.3, 0],
+                  x: [0, -amp, amp, -amp * 0.5, 0],
+                  y: [0, amp * 0.4, -amp * 0.5, amp * 0.25, 0],
                 },
-                duration: 0.4,
+                duration: 0.3,
                 ease: "none",
               },
-              0.08
+              0.1
             )
             // bolts fade away
-            .to(selector, { autoAlpha: 0, duration: 0.4, ease: "power2.in" }, 0.28);
+            .to(selector, { autoAlpha: 0, duration: 0.4, ease: "power2.in" }, 0.3);
 
           return s;
         };
 
-        const zapA = makeStrike(".bolt-a", 0.4, 5); // first crackle
-        const zapB = makeStrike(".bolt-b", 0.55, 7); // stronger
-        const zapBig = makeStrike(".bolt-path", 0.95, 14); // the big one at the burst
-        const zapAfter = makeStrike(".bolt-c", 0.35, 6); // aftershock
-        const zapExit = makeStrike(".bolt-b", 0.45, 6); // last flash as we hand off to the next section
+        const zapSmall = makeStrike(".bolt-a", 0.12, 2); // gentle build-up zap
+        const zapBig = makeStrike(".bolt-path", 0.45, 5); // the one real strike at the burst
 
+        // Don't restart a strike that is still playing (stops stutter when scrubbing back and forth)
         const fire = (s: gsap.core.Timeline) => () => {
-          s.restart();
+          if (!s.isActive()) s.restart();
         };
 
         /* ---------------- Helpers ---------------- */
@@ -180,11 +175,11 @@ export default function IngredientSection() {
           .to(".ing-item", { y: toCenter("y"), duration: 1.8, ease: "sine.inOut" }, "converge")
           .to(".ing-item", { rotation: "+=300", scale: 0.25, duration: 1.8, ease: "power2.in" }, "converge")
           .to(".blend-glow", { scale: 1.7, autoAlpha: 1, duration: 1.8, ease: "power2.in" }, "converge")
-          // ingredients charge up with electricity as they get closer
+          // ingredients pick up a soft glow as they get closer (same colour, lighter intensity)
           .to(
             ".ing-img",
             {
-              filter: "drop-shadow(0 0 16px rgba(255,214,140,0.95)) brightness(1.5)",
+              filter: "drop-shadow(0 0 10px rgba(255,214,140,0.95)) brightness(1.2)",
               duration: 1.1,
               ease: "power2.in",
             },
@@ -221,12 +216,8 @@ export default function IngredientSection() {
           .from(".callout-line", { scaleX: 0, stagger: 0.15, duration: 0.7 }, "burst+=1.0")
           .to({}, { duration: 0.8 }); // hold the finished scene
 
-        // ===== THUNDER: triggered by the scroll position =====
-        tl.call(fire(zapA), undefined, "converge+=0.55")
-          .call(fire(zapB), undefined, "converge+=1.05")
-          .call(fire(zapBig), undefined, "burst")
-          .call(fire(zapAfter), undefined, "burst+=0.55")
-          .call(fire(zapExit), undefined, "burst+=2.5");
+        // ===== THUNDER: only two strikes, triggered by the scroll position =====
+        tl.call(fire(zapSmall), undefined, "converge+=1.2").call(fire(zapBig), undefined, "burst");
 
         // Progress bar follows the whole story
         tl.to(".progress-bar", { scaleX: 1, ease: "none", duration: tl.duration() }, 0);
@@ -323,7 +314,7 @@ export default function IngredientSection() {
         ))}
       </div>
 
-      {/* Everything inside this wrapper shakes when lightning strikes */}
+      {/* Everything inside this wrapper shakes (slightly) when lightning strikes */}
       <div className="thunder-shake absolute inset-0 z-30">
         {/* Ingredients */}
         <div className="pointer-events-none absolute inset-0 z-20">
@@ -432,7 +423,7 @@ export default function IngredientSection() {
         </div>
       </div>
 
-      {/* Lightning bolts (all converge on the centre) */}
+      {/* Lightning bolts (all converge on the centre). Colours unchanged. */}
       <svg
         className="thunder-bolts pointer-events-none absolute inset-0 z-[35] h-full w-full"
         viewBox="0 0 1000 1000"
@@ -474,7 +465,7 @@ export default function IngredientSection() {
         ))}
       </svg>
 
-      {/* Full-screen lightning flash (brightest at the centre) */}
+      {/* Full-screen lightning flash (brightest at the centre). Colours unchanged. */}
       <div
         className="thunder-flash pointer-events-none absolute inset-0 z-40 opacity-0"
         style={{
