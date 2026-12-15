@@ -8,7 +8,7 @@ import ProductCarton from "./ProductCarton";
 gsap.registerPlugin(ScrollTrigger);
 
 const IMG = {
-  chocolate: "/images/ingredients/chocolate.png", 
+  chocolate: "/images/ingredients/chocolate.png",
   cocoa: "/images/ingredients/cocoa-beans.png",
   oats: "/images/ingredients/oats.png",
   powder: "/images/ingredients/cocoa-powder.png",
@@ -31,6 +31,66 @@ const CALLOUTS = [
 ] as const;
 
 const PARTICLE_COUNT = 14;
+
+/* ------------------------------------------------------------------ */
+/*  LIGHTNING                                                          */
+/* ------------------------------------------------------------------ */
+
+/* Bolt colours. Cool white-blue looks like real lightning against the dark
+   brown. For a warm/golden look instead, use:
+   core "#fff6e0", mid "#ffd9a0", glow "#ff9a3c", halo "#ff9a3c" */
+const BOLT = {
+  core: "#ffffff",
+  mid: "#d6e2ff",
+  glow: "#8aa6ff",
+  halo: "#6d8cff",
+};
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+type Pt = [number, number];
+
+type Strike = {
+  bolt?: boolean; // false = "sheet lightning" (light only, no visible bolt)
+  startX?: number; // where the bolt enters from the top (0 - 1 of width)
+  branches?: number; // number of forks
+  width?: number; // stroke width multiplier
+  rough?: number; // how jagged the main bolt is
+  flash?: number; // scene illumination peak (0 - 1)
+  dim?: number; // brief darkening just before the strike (0 - 1)
+  impact?: number; // glow where the bolt hits the centre (0 - 1)
+};
+
+/* Midpoint displacement: the classic way to draw a natural-looking bolt.
+   Each pass inserts a randomly offset midpoint into every segment. */
+function makeBolt(a: Pt, b: Pt, iterations: number, roughness: number): Pt[] {
+  let pts: Pt[] = [a, b];
+  let disp = Math.hypot(b[0] - a[0], b[1] - a[1]) * roughness;
+
+  for (let it = 0; it < iterations; it++) {
+    const next: Pt[] = [];
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[i + 1];
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const off = (Math.random() - 0.5) * 2 * disp;
+
+      next.push(pts[i], [(x1 + x2) / 2 - (dy / len) * off, (y1 + y2) / 2 + (dx / len) * off]);
+    }
+
+    next.push(pts[pts.length - 1]);
+    pts = next;
+    disp *= 0.55;
+  }
+
+  return pts;
+}
+
+const toPath = (pts: Pt[]) =>
+  pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
 
 function SplitLine({ text, className = "" }: { text: string; className?: string }) {
   return (
@@ -57,6 +117,150 @@ export default function IngredientSection() {
       "(prefers-reduced-motion: no-preference)",
       () => {
         gsap.set(".progress-bar", { scaleX: 0 });
+        gsap.set(".thunder-light, .thunder-impact, .thunder-dim", { autoAlpha: 0 });
+
+        /* ---------------- Lightning engine ---------------- */
+
+        let current: gsap.core.Timeline | null = null;
+
+        const strike = (cfg: Strike) => () => {
+          const svg = section.querySelector<SVGSVGElement>(".thunder-bolts");
+          const group = section.querySelector<SVGGElement>(".bolt-group");
+          if (!svg || !group) return;
+
+          // stop any strike that is still playing
+          current?.kill();
+          group.replaceChildren();
+          gsap.set(".thunder-light, .thunder-impact, .thunder-dim", { autoAlpha: 0 });
+
+          const flash = cfg.flash ?? 0.5;
+          const dim = cfg.dim ?? 0.15;
+          const hasBolt = cfg.bolt !== false;
+          let paths: SVGPathElement[] = [];
+
+          if (hasBolt) {
+            const { width: W, height: H } = section.getBoundingClientRect();
+            svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+            const start: Pt = [W * (cfg.startX ?? 0.5) + (Math.random() - 0.5) * W * 0.06, -30];
+            const end: Pt = [W / 2 + (Math.random() - 0.5) * W * 0.02, H / 2];
+
+            const main = makeBolt(start, end, 7, cfg.rough ?? 0.2);
+            const lines: { pts: Pt[]; scale: number; delay: number }[] = [
+              { pts: main, scale: 1, delay: 0 },
+            ];
+
+            // forks that split off the main bolt
+            for (let k = 0; k < (cfg.branches ?? 0); k++) {
+              const idx = Math.floor(main.length * (0.2 + Math.random() * 0.5));
+              const p = main[idx];
+              const prev = main[Math.max(idx - 3, 0)];
+              const next = main[Math.min(idx + 3, main.length - 1)];
+              const base = Math.atan2(next[1] - prev[1], next[0] - prev[0]);
+              const ang = base + (Math.random() < 0.5 ? -1 : 1) * (0.35 + Math.random() * 0.55);
+              const blen = H * (0.12 + Math.random() * 0.2);
+              const q: Pt = [p[0] + Math.cos(ang) * blen, p[1] + Math.sin(ang) * blen];
+
+              lines.push({
+                pts: makeBolt(p, q, 5, 0.25),
+                scale: 0.45,
+                delay: (idx / main.length) * 0.05,
+              });
+            }
+
+            const w = cfg.width ?? 1;
+
+            // layered strokes: wide soft halo > glow > mid > thin white core
+            const layers = [
+              { stroke: BOLT.halo, width: 34, op: 0.3, blur: true },
+              { stroke: BOLT.glow, width: 12, op: 0.65, blur: true },
+              { stroke: BOLT.mid, width: 4.5, op: 0.95, blur: false },
+              { stroke: BOLT.core, width: 2, op: 1, blur: false },
+            ];
+
+            layers.forEach((layer) => {
+              lines.forEach((l) => {
+                const p = document.createElementNS(SVG_NS, "path");
+                p.setAttribute("d", toPath(l.pts));
+                p.setAttribute("fill", "none");
+                p.setAttribute("stroke", layer.stroke);
+                p.setAttribute("stroke-width", String(Math.max(layer.width * w * l.scale, 0.8)));
+                p.setAttribute("stroke-linecap", "round");
+                p.setAttribute("stroke-linejoin", "round");
+                if (layer.blur) p.setAttribute("filter", "url(#thunder-blur)");
+                p.style.opacity = "0";
+                p.dataset.op = String(layer.op);
+                p.dataset.delay = String(l.delay);
+                group.appendChild(p);
+                paths.push(p);
+              });
+            });
+
+            // prepare the "draw on" stroke animation
+            paths.forEach((p) => {
+              const len = p.getTotalLength();
+              p.dataset.len = String(len);
+              p.style.strokeDasharray = `${len}`;
+              p.style.strokeDashoffset = `${len}`;
+            });
+          }
+
+          const op = (_i: number, el: Element) => Number((el as SVGElement).dataset.op);
+          const opLow = (_i: number, el: Element) => Number((el as SVGElement).dataset.op) * 0.35;
+
+          const s = gsap.timeline({
+            onComplete: () => group.replaceChildren(),
+          });
+          current = s;
+
+          // 1. anticipation: the scene dims for a split second
+          s.fromTo(".thunder-dim", { autoAlpha: 0 }, { autoAlpha: dim, duration: 0.16, ease: "power1.out" }, 0).to(
+            ".thunder-dim",
+            { autoAlpha: 0, duration: 0.5, ease: "power2.out" },
+            0.2
+          );
+
+          // 2. the bolt shoots down
+          if (hasBolt) {
+            s.fromTo(
+              paths,
+              {
+                strokeDashoffset: (_i: number, el: Element) => Number((el as SVGElement).dataset.len),
+                autoAlpha: 0,
+              },
+              {
+                strokeDashoffset: 0,
+                autoAlpha: op,
+                duration: 0.1,
+                ease: "none",
+                delay: (_i: number, el: Element) => Number((el as SVGElement).dataset.delay),
+              },
+              0.18
+            )
+              // 3. return stroke flicker, then a slow fade
+              .to(paths, { autoAlpha: opLow, duration: 0.05, ease: "none" }, 0.34)
+              .to(paths, { autoAlpha: op, duration: 0.04, ease: "none" }, 0.4)
+              .to(paths, { autoAlpha: 0, duration: 0.6, ease: "power2.in" }, 0.46);
+          }
+
+          // scene illumination: bright, dip, bright, slow fall-off
+          s.fromTo(".thunder-light", { autoAlpha: 0 }, { autoAlpha: flash, duration: 0.04, ease: "none" }, 0.2)
+            .to(".thunder-light", { autoAlpha: flash * 0.25, duration: 0.07, ease: "none" }, 0.26)
+            .to(".thunder-light", { autoAlpha: flash * 0.85, duration: 0.04, ease: "none" }, 0.34)
+            .to(".thunder-light", { autoAlpha: 0, duration: 0.9, ease: "power2.out" }, 0.4);
+
+          // glow where the bolt hits the centre
+          if (hasBolt) {
+            s.fromTo(
+              ".thunder-impact",
+              { autoAlpha: 0, scale: 0.6 },
+              { autoAlpha: cfg.impact ?? 0.5, scale: 1.05, duration: 0.08, ease: "power2.out" },
+              0.2
+            ).to(".thunder-impact", { autoAlpha: 0, scale: 1.7, duration: 1, ease: "power2.out" }, 0.3);
+          }
+        };
+
+        /* ---------------- Helpers ---------------- */
 
         // Distance from an element's centre to the section's centre
         const toCenter = (axis: "x" | "y") => (_i: number, el: Element) => {
@@ -94,8 +298,18 @@ export default function IngredientSection() {
           .addLabel("converge", "+=0.5")
           .to(".ing-item", { x: toCenter("x"), duration: 1.8, ease: "power2.in" }, "converge")
           .to(".ing-item", { y: toCenter("y"), duration: 1.8, ease: "sine.inOut" }, "converge")
-          .to(".ing-item", { rotation: "+=300", scale: 0.25, duration: 1.8, ease: "power2.in" }, "converge")
+          .to(".ing-item", { rotation: "+=240", scale: 0.25, duration: 1.8, ease: "power2.in" }, "converge")
           .to(".blend-glow", { scale: 1.7, autoAlpha: 1, duration: 1.8, ease: "power2.in" }, "converge")
+          // the ingredients take on a cold electric glow as the storm builds
+          .to(
+            ".ing-img",
+            {
+              filter: "drop-shadow(0 0 18px rgba(150,180,255,0.6))",
+              duration: 1.2,
+              ease: "power2.in",
+            },
+            "converge+=0.4"
+          )
           .to(".ing-label", { autoAlpha: 0, y: -20, duration: 0.4 }, "converge")
           .to(
             ".ing-char",
@@ -104,13 +318,24 @@ export default function IngredientSection() {
           )
           .to(".ing-item", { autoAlpha: 0, duration: 0.3, ease: "none" }, "converge+=1.5")
 
-          // Scene 3: shockwave, then the product bursts out
+          // Scene 3: soft bloom + ring, and the product settles in
           .addLabel("burst", "converge+=1.8")
-          .fromTo(".blend-ring", { scale: 0, autoAlpha: 0.9 }, { scale: 5, autoAlpha: 0, duration: 1, ease: "power2.out" }, "burst")
-          .fromTo(".blend-flash", { autoAlpha: 0 }, { autoAlpha: 0.5, duration: 0.15, yoyo: true, repeat: 1, ease: "none" }, "burst")
+          .fromTo(
+            ".fx-bloom",
+            { scale: 0.3, autoAlpha: 0 },
+            { scale: 1.2, autoAlpha: 0.5, duration: 0.5, ease: "power2.out", immediateRender: false },
+            "burst-=0.1"
+          )
+          .to(".fx-bloom", { scale: 1.9, autoAlpha: 0, duration: 1.3, ease: "power2.out" }, "burst+=0.4")
+          .fromTo(
+            ".blend-ring",
+            { scale: 0, autoAlpha: 0.6 },
+            { scale: 5, autoAlpha: 0, duration: 1.4, ease: "power2.out" },
+            "burst"
+          )
           .from(
             ".shake-product",
-            { scale: 0.4, y: 140, rotation: -12, autoAlpha: 0, duration: 1.2, ease: "back.out(1.5)" },
+            { scale: 0.82, y: 70, autoAlpha: 0, duration: 1.3, ease: "power3.out" },
             "burst"
           )
           .from(".product-ring", { scale: 0.4, rotation: -120, autoAlpha: 0, duration: 1.4 }, "burst+=0.1")
@@ -127,6 +352,14 @@ export default function IngredientSection() {
           )
           .from(".callout-line", { scaleX: 0, stagger: 0.15, duration: 0.7 }, "burst+=1.0")
           .to({}, { duration: 0.8 }); // hold the finished scene
+
+        // ===== THUNDER: fired by the scroll position (a fresh random bolt every time) =====
+        tl.call(strike({ startX: 0.27, branches: 2, width: 0.7, flash: 0.22, dim: 0.1, impact: 0.25 }), undefined, "converge+=0.55")
+          .call(strike({ startX: 0.74, branches: 3, width: 0.85, flash: 0.35, dim: 0.14, impact: 0.4 }), undefined, "converge+=1.15")
+          // the big one lands exactly as the product appears
+          .call(strike({ startX: 0.5, branches: 5, width: 1.25, rough: 0.22, flash: 0.7, dim: 0.22, impact: 0.8 }), undefined, "burst-=0.12")
+          // distant sheet lightning as the section hands off (light only, no bolt)
+          .call(strike({ bolt: false, flash: 0.22, dim: 0.06 }), undefined, "burst+=2.4");
 
         // Progress bar follows the whole story
         tl.to(".progress-bar", { scaleX: 1, ease: "none", duration: tl.duration() }, 0);
@@ -174,6 +407,12 @@ export default function IngredientSection() {
             { keyframes: { opacity: [0, 0.7, 0] }, duration: dur, delay, repeat: -1, ease: "none" }
           );
         });
+
+        // cleanup for the lightning timelines created at runtime
+        return () => {
+          current?.kill();
+          section.querySelector(".bolt-group")?.replaceChildren();
+        };
       },
       section
     );
@@ -201,11 +440,17 @@ export default function IngredientSection() {
         <div className="blend-glow-pulse h-[600px] w-[600px] rounded-full bg-[#a45d35]/25 blur-[150px]" />
       </div>
 
-      {/* Shockwave + flash at the moment of blending */}
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden="true">
-        <div className="blend-ring h-[28vh] w-[28vh] rounded-full border-2 border-[#d4a477] opacity-0" />
+      {/* Bloom + shockwave (behind the product, in front of the ingredients) */}
+      <div className="pointer-events-none absolute inset-0 z-[25] grid place-items-center" aria-hidden="true">
+        <div
+          className="fx-bloom [grid-area:1/1] h-[70vmin] w-[70vmin] rounded-full opacity-0"
+          style={{
+            background:
+              "radial-gradient(circle, rgba(214,226,255,0.55) 0%, rgba(150,180,255,0.22) 35%, rgba(150,180,255,0) 70%)",
+          }}
+        />
+        <div className="blend-ring [grid-area:1/1] h-[28vh] w-[28vh] rounded-full border border-[#d4a477]/70 opacity-0" />
       </div>
-      <div className="blend-flash pointer-events-none absolute inset-0 z-[25] bg-[#f8edda] opacity-0" aria-hidden="true" />
 
       {/* Cocoa dust */}
       <div className="pointer-events-none absolute inset-0" aria-hidden="true">
@@ -330,8 +575,47 @@ export default function IngredientSection() {
         })}
       </div>
 
+      {/* ---------- LIGHTNING LAYERS ---------- */}
+
+      {/* Bolts are generated at runtime into .bolt-group (new random shape every strike) */}
+      <svg
+        className="thunder-bolts pointer-events-none absolute inset-0 z-[36] h-full w-full"
+        aria-hidden="true"
+      >
+        <defs>
+          <filter id="thunder-blur" x="-100%" y="-100%" width="300%" height="300%">
+            <feGaussianBlur stdDeviation="5" />
+          </filter>
+        </defs>
+        <g className="bolt-group" />
+      </svg>
+
+      {/* Brief darkening right before a strike (builds anticipation) */}
+      <div className="thunder-dim pointer-events-none absolute inset-0 z-[38] bg-[#140a07] opacity-0" aria-hidden="true" />
+
+      {/* Scene illumination (screen blend lights the scene instead of a flat white flash) */}
+      <div
+        className="pointer-events-none absolute inset-0 z-40 grid place-items-center mix-blend-screen"
+        aria-hidden="true"
+      >
+        <div
+          className="thunder-light [grid-area:1/1] h-full w-full opacity-0"
+          style={{
+            background:
+              "radial-gradient(ellipse at 50% 18%, rgba(214,226,255,0.75) 0%, rgba(150,180,255,0.3) 45%, rgba(150,180,255,0) 80%)",
+          }}
+        />
+        <div
+          className="thunder-impact [grid-area:1/1] h-[70vmin] w-[70vmin] rounded-full opacity-0"
+          style={{
+            background:
+              "radial-gradient(circle, rgba(232,240,255,0.95) 0%, rgba(150,180,255,0.4) 35%, rgba(150,180,255,0) 70%)",
+          }}
+        />
+      </div>
+
       {/* Progress */}
-      <div className="absolute bottom-8 z-30 flex w-48 flex-col items-center gap-3">
+      <div className="absolute bottom-8 z-[45] flex w-48 flex-col items-center gap-3">
         <p className="text-xs uppercase tracking-[0.3em] text-[#c98b55]">The perfect blend</p>
         <div className="h-px w-full bg-[#c98b55]/25">
           <div className="progress-bar h-full origin-left bg-[#c98b55]" />
