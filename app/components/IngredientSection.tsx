@@ -32,65 +32,19 @@ const CALLOUTS = [
 
 const PARTICLE_COUNT = 14;
 
-/* ------------------------------------------------------------------ */
-/*  LIGHTNING                                                          */
-/* ------------------------------------------------------------------ */
-
-/* Bolt colours. Cool white-blue looks like real lightning against the dark
-   brown. For a warm/golden look instead, use:
-   core "#fff6e0", mid "#ffd9a0", glow "#ff9a3c", halo "#ff9a3c" */
-const BOLT = {
-  core: "#ffffff",
-  mid: "#d6e2ff",
-  glow: "#8aa6ff",
-  halo: "#6d8cff",
-};
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-type Pt = [number, number];
-
-type Strike = {
-  bolt?: boolean; // false = "sheet lightning" (light only, no visible bolt)
-  startX?: number; // where the bolt enters from the top (0 - 1 of width)
-  branches?: number; // number of forks
-  width?: number; // stroke width multiplier
-  rough?: number; // how jagged the main bolt is
-  flash?: number; // scene illumination peak (0 - 1)
-  dim?: number; // brief darkening just before the strike (0 - 1)
-  impact?: number; // glow where the bolt hits the centre (0 - 1)
-};
-
-/* Midpoint displacement: the classic way to draw a natural-looking bolt.
-   Each pass inserts a randomly offset midpoint into every segment. */
-function makeBolt(a: Pt, b: Pt, iterations: number, roughness: number): Pt[] {
-  let pts: Pt[] = [a, b];
-  let disp = Math.hypot(b[0] - a[0], b[1] - a[1]) * roughness;
-
-  for (let it = 0; it < iterations; it++) {
-    const next: Pt[] = [];
-
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [x1, y1] = pts[i];
-      const [x2, y2] = pts[i + 1];
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.hypot(dx, dy) || 1;
-      const off = (Math.random() - 0.5) * 2 * disp;
-
-      next.push(pts[i], [(x1 + x2) / 2 - (dy / len) * off, (y1 + y2) / 2 + (dx / len) * off]);
-    }
-
-    next.push(pts[pts.length - 1]);
-    pts = next;
-    disp *= 0.55;
-  }
-
-  return pts;
-}
-
-const toPath = (pts: Pt[]) =>
-  pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+/* Lightning bolts. Coordinates are in a 1000 x 1000 box; every bolt ends at
+   the centre (500, 500) where the ingredients blend. Extra "M..." segments are
+   small branches/forks.
+   groups: a = first zap, b = second zap, c = aftershock */
+const BOLTS = [
+  { group: "a", d: "M180,-20 L262,118 L214,158 L322,298 L288,330 L402,430 L378,456 L500,500 M262,118 L330,150 L318,196" },
+  { group: "a", d: "M820,-20 L738,112 L786,152 L690,292 L722,322 L608,430 L632,456 L500,500 M786,152 L720,205 L735,250" },
+  { group: "b", d: "M-20,380 L112,412 L98,442 L242,472 L226,502 L372,490 L358,516 L500,500" },
+  { group: "b", d: "M1020,620 L888,592 L902,560 L760,542 L776,514 L640,522 L652,494 L500,500" },
+  { group: "b", d: "M500,-20 L468,120 L524,200 L458,322 L512,402 L484,456 L500,500 M524,200 L590,240 L585,290" },
+  { group: "c", d: "M300,1020 L362,880 L330,848 L422,720 L394,690 L470,590 L500,500" },
+  { group: "c", d: "M720,1020 L660,890 L694,860 L600,730 L628,700 L540,600 L500,500" },
+] as const;
 
 function SplitLine({ text, className = "" }: { text: string; className?: string }) {
   return (
@@ -117,147 +71,73 @@ export default function IngredientSection() {
       "(prefers-reduced-motion: no-preference)",
       () => {
         gsap.set(".progress-bar", { scaleX: 0 });
-        gsap.set(".thunder-light, .thunder-impact, .thunder-dim", { autoAlpha: 0 });
 
-        /* ---------------- Lightning engine ---------------- */
+        /* ---------------- Thunder setup ---------------- */
 
-        let current: gsap.core.Timeline | null = null;
+        // Prepare every bolt path for a "draw on" stroke animation
+        gsap.utils.toArray<SVGGeometryElement>(".bolt-path").forEach((p) => {
+          const len = p.getTotalLength();
+          p.style.strokeDasharray = `${len}`;
+          p.style.strokeDashoffset = `${len}`;
+          p.dataset.len = String(len);
+        });
+        gsap.set(".bolt-path", { autoAlpha: 0 });
+        gsap.set(".thunder-flash", { autoAlpha: 0 });
 
-        const strike = (cfg: Strike) => () => {
-          const svg = section.querySelector<SVGSVGElement>(".thunder-bolts");
-          const group = section.querySelector<SVGGElement>(".bolt-group");
-          if (!svg || !group) return;
+        /* One lightning strike = bolts draw in, screen flickers white,
+           the content shakes, then everything fades out.
+           These are TIME-based mini timelines (not scrubbed), so the flash
+           and flicker stay crisp no matter how fast the user scrolls.
+           The scroll timeline just triggers them at the right moment. */
+        const makeStrike = (selector: string, peak: number, amp: number) => {
+          const s = gsap.timeline({ paused: true });
 
-          // stop any strike that is still playing
-          current?.kill();
-          group.replaceChildren();
-          gsap.set(".thunder-light, .thunder-impact, .thunder-dim", { autoAlpha: 0 });
-
-          const flash = cfg.flash ?? 0.5;
-          const dim = cfg.dim ?? 0.15;
-          const hasBolt = cfg.bolt !== false;
-          let paths: SVGPathElement[] = [];
-
-          if (hasBolt) {
-            const { width: W, height: H } = section.getBoundingClientRect();
-            svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-
-            const start: Pt = [W * (cfg.startX ?? 0.5) + (Math.random() - 0.5) * W * 0.06, -30];
-            const end: Pt = [W / 2 + (Math.random() - 0.5) * W * 0.02, H / 2];
-
-            const main = makeBolt(start, end, 7, cfg.rough ?? 0.2);
-            const lines: { pts: Pt[]; scale: number; delay: number }[] = [
-              { pts: main, scale: 1, delay: 0 },
-            ];
-
-            // forks that split off the main bolt
-            for (let k = 0; k < (cfg.branches ?? 0); k++) {
-              const idx = Math.floor(main.length * (0.2 + Math.random() * 0.5));
-              const p = main[idx];
-              const prev = main[Math.max(idx - 3, 0)];
-              const next = main[Math.min(idx + 3, main.length - 1)];
-              const base = Math.atan2(next[1] - prev[1], next[0] - prev[0]);
-              const ang = base + (Math.random() < 0.5 ? -1 : 1) * (0.35 + Math.random() * 0.55);
-              const blen = H * (0.12 + Math.random() * 0.2);
-              const q: Pt = [p[0] + Math.cos(ang) * blen, p[1] + Math.sin(ang) * blen];
-
-              lines.push({
-                pts: makeBolt(p, q, 5, 0.25),
-                scale: 0.45,
-                delay: (idx / main.length) * 0.05,
-              });
-            }
-
-            const w = cfg.width ?? 1;
-
-            // layered strokes: wide soft halo > glow > mid > thin white core
-            const layers = [
-              { stroke: BOLT.halo, width: 34, op: 0.3, blur: true },
-              { stroke: BOLT.glow, width: 12, op: 0.65, blur: true },
-              { stroke: BOLT.mid, width: 4.5, op: 0.95, blur: false },
-              { stroke: BOLT.core, width: 2, op: 1, blur: false },
-            ];
-
-            layers.forEach((layer) => {
-              lines.forEach((l) => {
-                const p = document.createElementNS(SVG_NS, "path");
-                p.setAttribute("d", toPath(l.pts));
-                p.setAttribute("fill", "none");
-                p.setAttribute("stroke", layer.stroke);
-                p.setAttribute("stroke-width", String(Math.max(layer.width * w * l.scale, 0.8)));
-                p.setAttribute("stroke-linecap", "round");
-                p.setAttribute("stroke-linejoin", "round");
-                if (layer.blur) p.setAttribute("filter", "url(#thunder-blur)");
-                p.style.opacity = "0";
-                p.dataset.op = String(layer.op);
-                p.dataset.delay = String(l.delay);
-                group.appendChild(p);
-                paths.push(p);
-              });
-            });
-
-            // prepare the "draw on" stroke animation
-            paths.forEach((p) => {
-              const len = p.getTotalLength();
-              p.dataset.len = String(len);
-              p.style.strokeDasharray = `${len}`;
-              p.style.strokeDashoffset = `${len}`;
-            });
-          }
-
-          const op = (_i: number, el: Element) => Number((el as SVGElement).dataset.op);
-          const opLow = (_i: number, el: Element) => Number((el as SVGElement).dataset.op) * 0.35;
-
-          const s = gsap.timeline({
-            onComplete: () => group.replaceChildren(),
-          });
-          current = s;
-
-          // 1. anticipation: the scene dims for a split second
-          s.fromTo(".thunder-dim", { autoAlpha: 0 }, { autoAlpha: dim, duration: 0.16, ease: "power1.out" }, 0).to(
-            ".thunder-dim",
-            { autoAlpha: 0, duration: 0.5, ease: "power2.out" },
-            0.2
-          );
-
-          // 2. the bolt shoots down
-          if (hasBolt) {
-            s.fromTo(
-              paths,
-              {
-                strokeDashoffset: (_i: number, el: Element) => Number((el as SVGElement).dataset.len),
-                autoAlpha: 0,
-              },
-              {
-                strokeDashoffset: 0,
-                autoAlpha: op,
-                duration: 0.1,
-                ease: "none",
-                delay: (_i: number, el: Element) => Number((el as SVGElement).dataset.delay),
-              },
-              0.18
+          s.fromTo(
+            selector,
+            {
+              strokeDashoffset: (_i: number, el: Element) => Number((el as SVGElement).dataset.len),
+              autoAlpha: 1,
+            },
+            { strokeDashoffset: 0, duration: 0.14, ease: "none", immediateRender: false },
+            0
+          )
+            // flicker: bright, dim, bright, fade
+            .fromTo(
+              ".thunder-flash",
+              { autoAlpha: 0 },
+              { autoAlpha: peak, duration: 0.04, ease: "none", immediateRender: false },
+              0.06
             )
-              // 3. return stroke flicker, then a slow fade
-              .to(paths, { autoAlpha: opLow, duration: 0.05, ease: "none" }, 0.34)
-              .to(paths, { autoAlpha: op, duration: 0.04, ease: "none" }, 0.4)
-              .to(paths, { autoAlpha: 0, duration: 0.6, ease: "power2.in" }, 0.46);
-          }
+            .to(".thunder-flash", { autoAlpha: peak * 0.15, duration: 0.06, ease: "none" }, 0.1)
+            .to(".thunder-flash", { autoAlpha: peak * 0.85, duration: 0.04, ease: "none" }, 0.16)
+            .to(".thunder-flash", { autoAlpha: 0, duration: 0.5, ease: "power2.out" }, 0.2)
+            // jolt the whole scene
+            .to(
+              ".thunder-shake",
+              {
+                keyframes: {
+                  x: [0, -amp, amp, -amp * 0.7, amp * 0.5, 0],
+                  y: [0, amp * 0.5, -amp * 0.8, amp * 0.5, -amp * 0.3, 0],
+                },
+                duration: 0.4,
+                ease: "none",
+              },
+              0.08
+            )
+            // bolts fade away
+            .to(selector, { autoAlpha: 0, duration: 0.4, ease: "power2.in" }, 0.28);
 
-          // scene illumination: bright, dip, bright, slow fall-off
-          s.fromTo(".thunder-light", { autoAlpha: 0 }, { autoAlpha: flash, duration: 0.04, ease: "none" }, 0.2)
-            .to(".thunder-light", { autoAlpha: flash * 0.25, duration: 0.07, ease: "none" }, 0.26)
-            .to(".thunder-light", { autoAlpha: flash * 0.85, duration: 0.04, ease: "none" }, 0.34)
-            .to(".thunder-light", { autoAlpha: 0, duration: 0.9, ease: "power2.out" }, 0.4);
+          return s;
+        };
 
-          // glow where the bolt hits the centre
-          if (hasBolt) {
-            s.fromTo(
-              ".thunder-impact",
-              { autoAlpha: 0, scale: 0.6 },
-              { autoAlpha: cfg.impact ?? 0.5, scale: 1.05, duration: 0.08, ease: "power2.out" },
-              0.2
-            ).to(".thunder-impact", { autoAlpha: 0, scale: 1.7, duration: 1, ease: "power2.out" }, 0.3);
-          }
+        const zapA = makeStrike(".bolt-a", 0.4, 5); // first crackle
+        const zapB = makeStrike(".bolt-b", 0.55, 7); // stronger
+        const zapBig = makeStrike(".bolt-path", 0.95, 14); // the big one at the burst
+        const zapAfter = makeStrike(".bolt-c", 0.35, 6); // aftershock
+        const zapExit = makeStrike(".bolt-b", 0.45, 6); // last flash as we hand off to the next section
+
+        const fire = (s: gsap.core.Timeline) => () => {
+          s.restart();
         };
 
         /* ---------------- Helpers ---------------- */
@@ -298,17 +178,17 @@ export default function IngredientSection() {
           .addLabel("converge", "+=0.5")
           .to(".ing-item", { x: toCenter("x"), duration: 1.8, ease: "power2.in" }, "converge")
           .to(".ing-item", { y: toCenter("y"), duration: 1.8, ease: "sine.inOut" }, "converge")
-          .to(".ing-item", { rotation: "+=240", scale: 0.25, duration: 1.8, ease: "power2.in" }, "converge")
+          .to(".ing-item", { rotation: "+=300", scale: 0.25, duration: 1.8, ease: "power2.in" }, "converge")
           .to(".blend-glow", { scale: 1.7, autoAlpha: 1, duration: 1.8, ease: "power2.in" }, "converge")
-          // the ingredients take on a cold electric glow as the storm builds
+          // ingredients charge up with electricity as they get closer
           .to(
             ".ing-img",
             {
-              filter: "drop-shadow(0 0 18px rgba(150,180,255,0.6))",
-              duration: 1.2,
+              filter: "drop-shadow(0 0 16px rgba(255,214,140,0.95)) brightness(1.5)",
+              duration: 1.1,
               ease: "power2.in",
             },
-            "converge+=0.4"
+            "converge+=0.6"
           )
           .to(".ing-label", { autoAlpha: 0, y: -20, duration: 0.4 }, "converge")
           .to(
@@ -318,24 +198,12 @@ export default function IngredientSection() {
           )
           .to(".ing-item", { autoAlpha: 0, duration: 0.3, ease: "none" }, "converge+=1.5")
 
-          // Scene 3: soft bloom + ring, and the product settles in
+          // Scene 3: shockwave, then the product bursts out
           .addLabel("burst", "converge+=1.8")
-          .fromTo(
-            ".fx-bloom",
-            { scale: 0.3, autoAlpha: 0 },
-            { scale: 1.2, autoAlpha: 0.5, duration: 0.5, ease: "power2.out", immediateRender: false },
-            "burst-=0.1"
-          )
-          .to(".fx-bloom", { scale: 1.9, autoAlpha: 0, duration: 1.3, ease: "power2.out" }, "burst+=0.4")
-          .fromTo(
-            ".blend-ring",
-            { scale: 0, autoAlpha: 0.6 },
-            { scale: 5, autoAlpha: 0, duration: 1.4, ease: "power2.out" },
-            "burst"
-          )
+          .fromTo(".blend-ring", { scale: 0, autoAlpha: 0.9 }, { scale: 5, autoAlpha: 0, duration: 1, ease: "power2.out" }, "burst")
           .from(
             ".shake-product",
-            { scale: 0.82, y: 70, autoAlpha: 0, duration: 1.3, ease: "power3.out" },
+            { scale: 0.4, y: 140, rotation: -12, autoAlpha: 0, duration: 1.2, ease: "back.out(1.5)" },
             "burst"
           )
           .from(".product-ring", { scale: 0.4, rotation: -120, autoAlpha: 0, duration: 1.4 }, "burst+=0.1")
@@ -353,13 +221,12 @@ export default function IngredientSection() {
           .from(".callout-line", { scaleX: 0, stagger: 0.15, duration: 0.7 }, "burst+=1.0")
           .to({}, { duration: 0.8 }); // hold the finished scene
 
-        // ===== THUNDER: fired by the scroll position (a fresh random bolt every time) =====
-        tl.call(strike({ startX: 0.27, branches: 2, width: 0.7, flash: 0.22, dim: 0.1, impact: 0.25 }), undefined, "converge+=0.55")
-          .call(strike({ startX: 0.74, branches: 3, width: 0.85, flash: 0.35, dim: 0.14, impact: 0.4 }), undefined, "converge+=1.15")
-          // the big one lands exactly as the product appears
-          .call(strike({ startX: 0.5, branches: 5, width: 1.25, rough: 0.22, flash: 0.7, dim: 0.22, impact: 0.8 }), undefined, "burst-=0.12")
-          // distant sheet lightning as the section hands off (light only, no bolt)
-          .call(strike({ bolt: false, flash: 0.22, dim: 0.06 }), undefined, "burst+=2.4");
+        // ===== THUNDER: triggered by the scroll position =====
+        tl.call(fire(zapA), undefined, "converge+=0.55")
+          .call(fire(zapB), undefined, "converge+=1.05")
+          .call(fire(zapBig), undefined, "burst")
+          .call(fire(zapAfter), undefined, "burst+=0.55")
+          .call(fire(zapExit), undefined, "burst+=2.5");
 
         // Progress bar follows the whole story
         tl.to(".progress-bar", { scaleX: 1, ease: "none", duration: tl.duration() }, 0);
@@ -407,12 +274,6 @@ export default function IngredientSection() {
             { keyframes: { opacity: [0, 0.7, 0] }, duration: dur, delay, repeat: -1, ease: "none" }
           );
         });
-
-        // cleanup for the lightning timelines created at runtime
-        return () => {
-          current?.kill();
-          section.querySelector(".bolt-group")?.replaceChildren();
-        };
       },
       section
     );
@@ -440,16 +301,9 @@ export default function IngredientSection() {
         <div className="blend-glow-pulse h-[600px] w-[600px] rounded-full bg-[#a45d35]/25 blur-[150px]" />
       </div>
 
-      {/* Bloom + shockwave (behind the product, in front of the ingredients) */}
-      <div className="pointer-events-none absolute inset-0 z-[25] grid place-items-center" aria-hidden="true">
-        <div
-          className="fx-bloom [grid-area:1/1] h-[70vmin] w-[70vmin] rounded-full opacity-0"
-          style={{
-            background:
-              "radial-gradient(circle, rgba(214,226,255,0.55) 0%, rgba(150,180,255,0.22) 35%, rgba(150,180,255,0) 70%)",
-          }}
-        />
-        <div className="blend-ring [grid-area:1/1] h-[28vh] w-[28vh] rounded-full border border-[#d4a477]/70 opacity-0" />
+      {/* Shockwave at the moment of blending */}
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden="true">
+        <div className="blend-ring h-[28vh] w-[28vh] rounded-full border-2 border-[#d4a477] opacity-0" />
       </div>
 
       {/* Cocoa dust */}
@@ -469,153 +323,169 @@ export default function IngredientSection() {
         ))}
       </div>
 
-      {/* Ingredients */}
-      <div className="pointer-events-none absolute inset-0 z-20">
-        {PIECES.map((p, i) => (
-          <div key={i} className={`ing-item absolute ${p.className}`}>
-            <img
-              src={p.src}
-              alt=""
-              data-y={p.y}
-              data-rot={p.rot}
-              data-dur={p.dur}
-              className="ing-img w-full object-contain"
-            />
-          </div>
-        ))}
-      </div>
-
-      {/* Introduction */}
-      <div className="ing-intro relative z-10 px-6 text-center">
-        <p className="ing-label mb-5 text-xs uppercase tracking-[0.4em] text-[#d4a477] md:mb-8">
-          Nature meets nutrition
-        </p>
-        <h2
-          aria-label="Powerful ingredients."
-          className="font-black leading-[0.95] tracking-[-0.05em]"
-          style={{ fontSize: "clamp(2.5rem, min(10vw, 17vh), 8.5rem)" }}
-        >
-          <SplitLine text="POWERFUL" />
-          <SplitLine text="INGREDIENTS." className="text-[#c98b55]" />
-        </h2>
-      </div>
-
-      {/* Product reveal */}
-      <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
-        {/* Spinning text ring behind the carton */}
-        <div className="product-ring absolute inset-0 flex items-center justify-center" aria-hidden="true">
-          <div
-            className="ring-spin shrink-0 opacity-60"
-            style={{ width: "clamp(340px, 72vh, 820px)", height: "clamp(340px, 72vh, 820px)" }}
-          >
-            <svg viewBox="0 0 300 300" className="h-full w-full">
-              <defs>
-                <path id="ing-ring-path" d="M150,150 m-120,0 a120,120 0 1,1 240,0 a120,120 0 1,1 -240,0" />
-              </defs>
-              <circle cx="150" cy="150" r="104" fill="none" stroke="#d4a477" strokeOpacity="0.25" strokeDasharray="2 6" />
-              <text fill="#d4a477" fontSize="13" fontWeight="700" letterSpacing="3">
-                <textPath href="#ing-ring-path" textLength="745" lengthAdjust="spacing">
-                  REAL COCOA ✦ WHOLE OATS ✦ DARK CHOCOLATE ✦ COCOA POWDER ✦
-                </textPath>
-              </text>
-            </svg>
-          </div>
+      {/* Everything inside this wrapper shakes when lightning strikes */}
+      <div className="thunder-shake absolute inset-0 z-30">
+        {/* Ingredients */}
+        <div className="pointer-events-none absolute inset-0 z-20">
+          {PIECES.map((p, i) => (
+            <div key={i} className={`ing-item absolute ${p.className}`}>
+              <img
+                src={p.src}
+                alt=""
+                data-y={p.y}
+                data-rot={p.rot}
+                data-dur={p.dur}
+                className="ing-img w-full object-contain"
+              />
+            </div>
+          ))}
         </div>
 
-        <div className="shake-product relative flex flex-col items-center">
-          <div
-            className="carton-float"
-            style={{ height: "clamp(300px, 58vh, 640px)", aspectRatio: "16 / 25" }}
-          >
-            <ProductCarton className="h-full w-full" />
-          </div>
-          <p className="product-caption mt-4 text-center text-sm uppercase tracking-[0.2em] text-[#e5c4a4]">
-            Pure taste. Powerful nutrition.
+        {/* Introduction */}
+        <div className="ing-intro absolute inset-0 z-10 flex flex-col items-center justify-center px-6 text-center">
+          <p className="ing-label mb-5 text-xs uppercase tracking-[0.4em] text-[#d4a477] md:mb-8">
+            Nature meets nutrition
           </p>
+          <h2
+            aria-label="Powerful ingredients."
+            className="font-black leading-[0.95] tracking-[-0.05em]"
+            style={{ fontSize: "clamp(2.5rem, min(10vw, 17vh), 8.5rem)" }}
+          >
+            <SplitLine text="POWERFUL" />
+            <SplitLine text="INGREDIENTS." className="text-[#c98b55]" />
+          </h2>
+        </div>
+
+        {/* Product reveal */}
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+          {/* Spinning text ring behind the carton */}
+          <div className="product-ring absolute inset-0 flex items-center justify-center" aria-hidden="true">
+            <div
+              className="ring-spin shrink-0 opacity-60"
+              style={{ width: "clamp(340px, 72vh, 820px)", height: "clamp(340px, 72vh, 820px)" }}
+            >
+              <svg viewBox="0 0 300 300" className="h-full w-full">
+                <defs>
+                  <path id="ing-ring-path" d="M150,150 m-120,0 a120,120 0 1,1 240,0 a120,120 0 1,1 -240,0" />
+                </defs>
+                <circle cx="150" cy="150" r="104" fill="none" stroke="#d4a477" strokeOpacity="0.25" strokeDasharray="2 6" />
+                <text fill="#d4a477" fontSize="13" fontWeight="700" letterSpacing="3">
+                  <textPath href="#ing-ring-path" textLength="745" lengthAdjust="spacing">
+                    REAL COCOA ✦ WHOLE OATS ✦ DARK CHOCOLATE ✦ COCOA POWDER ✦
+                  </textPath>
+                </text>
+              </svg>
+            </div>
+          </div>
+
+          <div className="shake-product relative flex flex-col items-center">
+            <div
+              className="carton-float"
+              style={{ height: "clamp(300px, 58vh, 640px)", aspectRatio: "16 / 25" }}
+            >
+              <ProductCarton className="h-full w-full" />
+            </div>
+            <p className="product-caption mt-4 text-center text-sm uppercase tracking-[0.2em] text-[#e5c4a4]">
+              Pure taste. Powerful nutrition.
+            </p>
+          </div>
+        </div>
+
+        {/* Ingredient callouts (tablet and up) */}
+        <div className="pointer-events-none absolute inset-0 z-30 hidden md:block">
+          {CALLOUTS.map((c) => {
+            const thumb = (
+              <div
+                key="thumb"
+                className="grid h-14 w-14 shrink-0 place-items-center rounded-full border border-[#d4a477]/30 bg-[#f8edda]/5 p-2"
+              >
+                <img src={c.src} alt="" className="h-full w-full object-contain" />
+              </div>
+            );
+            const text = (
+              <div key="text" className="text-left">
+                <p className="text-base font-bold">{c.title}</p>
+                <p className="text-sm text-[#d6c3b1]">{c.text}</p>
+              </div>
+            );
+            const line = (
+              <span
+                key="line"
+                className="callout-line block h-px w-10 bg-[#d4a477]/60 lg:w-20"
+                style={{ transformOrigin: c.side === "left" ? "left center" : "right center" }}
+              />
+            );
+
+            return (
+              <div
+                key={c.title}
+                data-side={c.side}
+                className={`callout absolute flex items-center gap-3 ${c.pos} ${
+                  c.side === "left" ? "left-[3%] lg:left-[9%]" : "right-[3%] lg:right-[9%] flex-row-reverse"
+                }`}
+              >
+                {/* left: thumb, text, line→   right (reversed): ←line, thumb, text */}
+                {c.side === "left" ? [thumb, text, line] : [text, thumb, line]}
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      {/* Ingredient callouts (tablet and up) */}
-      <div className="pointer-events-none absolute inset-0 z-30 hidden md:block">
-        {CALLOUTS.map((c) => {
-          const thumb = (
-            <div
-              key="thumb"
-              className="grid h-14 w-14 shrink-0 place-items-center rounded-full border border-[#d4a477]/30 bg-[#f8edda]/5 p-2"
-            >
-              <img src={c.src} alt="" className="h-full w-full object-contain" />
-            </div>
-          );
-          const text = (
-            <div key="text" className="text-left">
-              <p className="text-base font-bold">{c.title}</p>
-              <p className="text-sm text-[#d6c3b1]">{c.text}</p>
-            </div>
-          );
-          const line = (
-            <span
-              key="line"
-              className="callout-line block h-px w-10 bg-[#d4a477]/60 lg:w-20"
-              style={{ transformOrigin: c.side === "left" ? "left center" : "right center" }}
-            />
-          );
-
-          return (
-            <div
-              key={c.title}
-              data-side={c.side}
-              className={`callout absolute flex items-center gap-3 ${c.pos} ${
-                c.side === "left" ? "left-[3%] lg:left-[9%]" : "right-[3%] lg:right-[9%] flex-row-reverse"
-              }`}
-            >
-              {/* left: thumb, text, line→   right (reversed): ←line, thumb, text */}
-              {c.side === "left" ? [thumb, text, line] : [text, thumb, line]}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* ---------- LIGHTNING LAYERS ---------- */}
-
-      {/* Bolts are generated at runtime into .bolt-group (new random shape every strike) */}
+      {/* Lightning bolts (all converge on the centre) */}
       <svg
-        className="thunder-bolts pointer-events-none absolute inset-0 z-[36] h-full w-full"
+        className="thunder-bolts pointer-events-none absolute inset-0 z-[35] h-full w-full"
+        viewBox="0 0 1000 1000"
+        preserveAspectRatio="xMidYMid slice"
         aria-hidden="true"
       >
         <defs>
-          <filter id="thunder-blur" x="-100%" y="-100%" width="300%" height="300%">
-            <feGaussianBlur stdDeviation="5" />
+          <filter id="bolt-blur" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="7" />
           </filter>
         </defs>
-        <g className="bolt-group" />
+
+        {BOLTS.map((b, i) => (
+          <g key={i}>
+            {/* soft glow */}
+            <path
+              d={b.d}
+              className={`bolt-path bolt-${b.group}`}
+              fill="none"
+              stroke="#ffb35c"
+              strokeWidth="16"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              filter="url(#bolt-blur)"
+              style={{ opacity: 0 }}
+            />
+            {/* bright core */}
+            <path
+              d={b.d}
+              className={`bolt-path bolt-${b.group}`}
+              fill="none"
+              stroke="#fff6e0"
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ opacity: 0 }}
+            />
+          </g>
+        ))}
       </svg>
 
-      {/* Brief darkening right before a strike (builds anticipation) */}
-      <div className="thunder-dim pointer-events-none absolute inset-0 z-[38] bg-[#140a07] opacity-0" aria-hidden="true" />
-
-      {/* Scene illumination (screen blend lights the scene instead of a flat white flash) */}
+      {/* Full-screen lightning flash (brightest at the centre) */}
       <div
-        className="pointer-events-none absolute inset-0 z-40 grid place-items-center mix-blend-screen"
+        className="thunder-flash pointer-events-none absolute inset-0 z-40 opacity-0"
+        style={{
+          background:
+            "radial-gradient(circle at 50% 50%, rgba(255,246,224,0.98) 0%, rgba(255,214,150,0.55) 40%, rgba(255,214,150,0.12) 75%, rgba(255,214,150,0) 100%)",
+        }}
         aria-hidden="true"
-      >
-        <div
-          className="thunder-light [grid-area:1/1] h-full w-full opacity-0"
-          style={{
-            background:
-              "radial-gradient(ellipse at 50% 18%, rgba(214,226,255,0.75) 0%, rgba(150,180,255,0.3) 45%, rgba(150,180,255,0) 80%)",
-          }}
-        />
-        <div
-          className="thunder-impact [grid-area:1/1] h-[70vmin] w-[70vmin] rounded-full opacity-0"
-          style={{
-            background:
-              "radial-gradient(circle, rgba(232,240,255,0.95) 0%, rgba(150,180,255,0.4) 35%, rgba(150,180,255,0) 70%)",
-          }}
-        />
-      </div>
+      />
 
       {/* Progress */}
-      <div className="absolute bottom-8 z-[45] flex w-48 flex-col items-center gap-3">
+      <div className="absolute bottom-8 z-40 flex w-48 flex-col items-center gap-3">
         <p className="text-xs uppercase tracking-[0.3em] text-[#c98b55]">The perfect blend</p>
         <div className="h-px w-full bg-[#c98b55]/25">
           <div className="progress-bar h-full origin-left bg-[#c98b55]" />
