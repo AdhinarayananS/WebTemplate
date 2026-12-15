@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useRef } from "react";
@@ -80,14 +79,17 @@ function SplitLine({
   );
 }
 
-export default function Hero() {
+export default function Hero({ ready = true }: { ready?: boolean }) {
   const heroRef = useRef<HTMLElement>(null);
   const burstRef = useRef<HTMLDivElement>(null);
+  const splashVideoRef = useRef<HTMLVideoElement>(null);
   const busy = useRef(false);
 
   useEffect(() => {
     const hero = heroRef.current;
-    if (!hero) return;
+
+    // Wait until the preloader reveals the page
+    if (!hero || !ready) return;
 
     const mm = gsap.matchMedia();
 
@@ -103,16 +105,17 @@ export default function Hero() {
 
           tl.from(".hero-glow", {
             autoAlpha: 0,
-            duration: 1.8,
+            scale: 0.6,
+            duration: 2,
             ease: "power2.out",
           })
             .from(
               ".hero-ring",
               {
-                scale: 0.4,
+                scale: 0.3,
                 autoAlpha: 0,
-                rotation: -120,
-                duration: 1.8,
+                rotation: -180,
+                duration: 2,
                 ease: "power3.out",
               },
               "<"
@@ -122,46 +125,120 @@ export default function Hero() {
               {
                 y: 30,
                 autoAlpha: 0,
-                duration: 0.8,
+                letterSpacing: "0.9em",
+                duration: 1.1,
               },
-              "-=1.4"
+              "-=1.5"
             )
             .from(
               ".hero-char",
               {
-                yPercent: 115,
-                rotate: 7,
+                yPercent: 120,
+                rotate: 8,
                 autoAlpha: 0,
-                stagger: 0.045,
-                duration: 1.1,
-              },
-              "-=0.9"
-            )
-            .set(".hero-line", { overflow: "visible" })
-            .from(
-              ".hero-product",
-              {
-                yPercent: 35,
-                scale: 0.5,
-                rotation: -10,
-                autoAlpha: 0,
-                duration: 1.5,
-                ease: "back.out(1.4)",
-              },
-              "-=0.9"
-            )
-            .from(
-              ".ingredient",
-              {
-                scale: 0,
-                autoAlpha: 0,
-                rotation: -120,
-                stagger: 0.14,
+                filter: "blur(10px)",
+                stagger: { each: 0.04, from: "center" },
                 duration: 1.2,
-                ease: "elastic.out(1, 0.6)",
               },
               "-=1.1"
             )
+            .set(".hero-line", { overflow: "visible" })
+
+            // Product drops in from above
+            .from(
+              ".hero-product",
+              {
+                yPercent: -60,
+                scale: 0.6,
+                rotation: 12,
+                autoAlpha: 0,
+                filter: "blur(18px)",
+                duration: 1.4,
+                ease: "back.out(1.6)",
+              },
+              "-=0.8"
+            )
+
+            // Landing impact: shockwave ring
+            .fromTo(
+              ".hero-shock",
+              { scale: 0.3, autoAlpha: 0.8 },
+              {
+                scale: 3,
+                autoAlpha: 0,
+                duration: 1.1,
+                ease: "power2.out",
+              },
+              ">-0.35"
+            )
+
+            // Product landing squash
+            .fromTo(
+              ".product-tilt",
+              { scaleY: 1 },
+              {
+                scaleY: 0.96,
+                duration: 0.12,
+                yoyo: true,
+                repeat: 1,
+                ease: "power2.out",
+                transformOrigin: "50% 100%",
+              },
+              "<"
+            )
+
+            // ===== FULL-SCREEN CHOCOLATE VIDEO SPLASH =====
+
+            .addLabel("impact", ">-0.1")
+
+            // Start the video when the product lands
+            .call(
+              () => {
+                const video = splashVideoRef.current;
+
+                if (video) {
+                  video.pause();
+                  video.currentTime = 0;
+
+                  video.play().catch((error) => {
+                    console.warn("Chocolate splash video could not play:", error);
+                  });
+                }
+              },
+              undefined,
+              "impact"
+            )
+
+            // Fade the video in while it settles from slightly zoomed
+            .fromTo(
+              ".choc-video",
+              { autoAlpha: 0, scale: 1.2 },
+              {
+                autoAlpha: 1,
+                scale: 1.02,
+                duration: 1.2,
+                ease: "power3.out",
+              },
+              "impact"
+            )
+
+            // Ingredients fly in from alternating corners
+            .from(
+              ".ingredient",
+              {
+                xPercent: (i: number) => (i % 2 ? 160 : -160),
+                yPercent: (i: number) => (i % 2 ? -80 : 80),
+                scale: 0.2,
+                autoAlpha: 0,
+                rotation: (i: number) => (i % 2 ? 200 : -200),
+                stagger: 0.12,
+                duration: 1.4,
+                ease: "expo.out",
+              },
+              "impact+=0.4"
+            )
+
+            // Description reveal
             .from(
               ".hero-description",
               {
@@ -169,18 +246,23 @@ export default function Hero() {
                 autoAlpha: 0,
                 duration: 0.8,
               },
-              "-=0.8"
+              "-=1"
             )
+
+            // CTA reveal
             .from(
               ".hero-cta",
               {
                 y: 25,
-                scale: 0.9,
+                scale: 0.85,
                 autoAlpha: 0,
-                duration: 0.8,
+                duration: 0.9,
+                ease: "back.out(2)",
               },
               "-=0.6"
             )
+
+            // Bottom marquee reveal
             .from(
               ".hero-marquee",
               {
@@ -285,11 +367,9 @@ export default function Hero() {
 
           const cleanups: Array<() => void> = [];
 
-          if (
-            window.matchMedia("(hover: hover) and (pointer: fine)").matches
-          ) {
-            const depthEls = gsap
-              .utils.toArray<HTMLElement>("[data-depth]", hero)
+          if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+            const depthEls = gsap.utils
+              .toArray<HTMLElement>("[data-depth]", hero)
               .map((el) => ({
                 depth: Number(el.dataset.depth),
                 qx: gsap.quickTo(el, "x", {
@@ -302,11 +382,8 @@ export default function Hero() {
                 }),
               }));
 
-            const tiltEl =
-              hero.querySelector<HTMLElement>(".product-tilt");
-
-            const glowEl =
-              hero.querySelector<HTMLElement>(".hero-glow-follow");
+            const tiltEl = hero.querySelector<HTMLElement>(".product-tilt");
+            const glowEl = hero.querySelector<HTMLElement>(".hero-glow-follow");
 
             if (tiltEl && glowEl) {
               const tiltX = gsap.quickTo(tiltEl, "rotationX", {
@@ -401,6 +478,7 @@ export default function Hero() {
               0
             )
             .to(".layer-back", { y: 140, ease: "none" }, 0)
+            .to(".choc-video-wrap", { scale: 1.12, ease: "none" }, 0)
             .to(
               ".hero-glow-wrap",
               {
@@ -419,14 +497,27 @@ export default function Hero() {
       hero
     );
 
-    return () => mm.revert();
-  }, []);
+    return () => {
+      mm.revert();
+
+      // Stop the video when the effect is cleaned up
+      const video = splashVideoRef.current;
+
+      if (video) {
+        video.pause();
+        video.currentTime = 0;
+      }
+
+      // Remove any leftover oat flakes
+      burstRef.current
+        ?.querySelectorAll("[data-drop]")
+        .forEach((el) => el.remove());
+    };
+  }, [ready]);
 
   /* 7. LETTER HOVER */
 
-  const handleTitleHover = (
-    e: React.PointerEvent<HTMLHeadingElement>
-  ) => {
+  const handleTitleHover = (e: React.PointerEvent<HTMLHeadingElement>) => {
     const target = e.target as HTMLElement;
 
     if (!target.classList.contains("hero-char")) return;
@@ -450,9 +541,7 @@ export default function Hero() {
 
     if (!hero || !layer) return;
 
-    if (
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return;
     }
 
@@ -496,6 +585,7 @@ export default function Hero() {
       const w = 9 + Math.random() * 10;
 
       const flake = document.createElement("span");
+      flake.setAttribute("data-drop", "");
 
       Object.assign(flake.style, {
         position: "absolute",
@@ -575,6 +665,39 @@ export default function Hero() {
       ref={heroRef}
       className="relative flex min-h-[100svh] flex-col items-center justify-center overflow-hidden bg-[#21130f] px-6 pb-20 pt-24 text-[#f8edda] lg:h-[100svh] lg:min-h-[600px] lg:pb-14 lg:pt-20"
     >
+      {/* FULL-COVER chocolate splash video.
+          First child + z-0 => it sits behind every other element. */}
+
+      <div
+        className="choc-video-wrap pointer-events-none absolute inset-0 z-0 overflow-hidden"
+        aria-hidden="true"
+      >
+        <video
+          ref={splashVideoRef}
+          className="choc-video absolute inset-0 h-full w-full object-cover opacity-0"
+          src="/videos/chocolate-splash.mp4"
+          muted
+          playsInline
+          preload="auto"
+          onEnded={(e) => {
+            gsap.to(e.currentTarget, {
+              autoAlpha: 0,
+              duration: 0.8,
+              ease: "power2.out",
+            });
+          }}
+        />
+
+        {/* Soft vignette so the video edges melt into the dark background */}
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse at center, rgba(33,19,15,0) 50%, rgba(33,19,15,0.55) 80%, rgba(33,19,15,0.95) 100%)",
+          }}
+        />
+      </div>
+
       {/* Background glow */}
 
       <div className="hero-glow-wrap pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -609,9 +732,7 @@ export default function Hero() {
       {/* Floating ingredients */}
 
       <div className="layer-back pointer-events-none absolute inset-0">
-        {INGREDIENTS.filter((x) => x.layer === "back").map(
-          renderIngredient
-        )}
+        {INGREDIENTS.filter((x) => x.layer === "back").map(renderIngredient)}
       </div>
 
       {/* Central composition */}
@@ -622,7 +743,6 @@ export default function Hero() {
         </p>
 
         <div className="product-scroll relative -mt-[3vh] w-[min(95vw,900px)]">
-
           {/* Circular rotating text ring */}
 
           <div
@@ -672,20 +792,24 @@ export default function Hero() {
             </div>
           </div>
 
+          {/* Landing shockwave ring (entrance animation) */}
+
+          <div
+            className="hero-shock pointer-events-none absolute left-1/2 top-1/2 z-10 h-[40vh] w-[40vh] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#d4a477]/60 opacity-0"
+            aria-hidden="true"
+          />
+
           {/* Headline inside the composition */}
 
           <h1
             aria-label="Fuel your potential."
             onPointerOver={handleTitleHover}
-            className="absolute left-1/2 top-[8%] z-10 w-full -translate-x-1/2 text-center font-black leading-[0.85] tracking-[-0.07em]"
+            className="absolute left-1/2 top-[8%] z-[16] w-full -translate-x-1/2 text-center font-black leading-[0.85] tracking-[-0.07em]"
             style={{
               fontSize: "clamp(2.8rem, 8vw, 7rem)",
             }}
           >
-            <SplitLine
-              text="FUEL YOUR"
-              className="hero-line-1"
-            />
+            <SplitLine text="FUEL YOUR" className="hero-line-1" />
 
             <SplitLine
               text="POTENTIAL."
@@ -716,14 +840,12 @@ export default function Hero() {
 
       <div className="hero-copy relative z-30 mt-10 flex flex-col items-center gap-6 text-center lg:absolute lg:inset-x-0 lg:bottom-[5.5rem] lg:mt-0 lg:flex-row lg:items-end lg:justify-between lg:px-[6%] lg:text-left">
         <p className="hero-description max-w-xs text-sm text-[#d6c3b1] md:text-base lg:max-w-[260px]">
-          Great taste meets powerful nutrition. Discover a better way
-          to fuel your everyday performance.
+          Great taste meets powerful nutrition. Discover a better way to fuel
+          your everyday performance.
         </p>
 
         <div className="hero-cta">
-          <MagneticButton href="#product">
-            Discover the Shake →
-          </MagneticButton>
+          <MagneticButton href="#product">Discover the Shake →</MagneticButton>
         </div>
       </div>
 

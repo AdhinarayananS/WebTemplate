@@ -8,7 +8,7 @@ import ProductCarton from "./ProductCarton";
 gsap.registerPlugin(ScrollTrigger);
 
 const IMG = {
-  chocolate: "/images/ingredients/chocolate.png",
+  chocolate: "/images/ingredients/chocolate.png", 
   cocoa: "/images/ingredients/cocoa-beans.png",
   oats: "/images/ingredients/oats.png",
   powder: "/images/ingredients/cocoa-powder.png",
