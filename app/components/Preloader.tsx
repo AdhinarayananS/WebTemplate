@@ -17,8 +17,11 @@ export default function Preloader({ onReveal, onComplete }: PreloaderProps) {
   // keep latest callbacks without restarting the timeline on re-render
   const revealCb = useRef(onReveal);
   const completeCb = useRef(onComplete);
-  revealCb.current = onReveal;
-  completeCb.current = onComplete;
+
+  useEffect(() => {
+    revealCb.current = onReveal;
+    completeCb.current = onComplete;
+  });
 
   useEffect(() => {
     const ctx = gsap.context(() => {

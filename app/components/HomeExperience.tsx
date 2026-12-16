@@ -16,6 +16,7 @@ import TestimonialsSection from "./TestimonialsSection";
 
 export default function HomeExperience() {
   const [loading, setLoading] = useState(true);
+  const [heroReady, setHeroReady] = useState(false);
 
   return (
     <main>
@@ -23,7 +24,7 @@ export default function HomeExperience() {
       <SmoothScroll />
 
       <Navbar />
-      <Hero />
+      <Hero ready={heroReady} />
       <IngredientSection />
       <ProductReveal />
       <BenefitsSection />
@@ -31,7 +32,10 @@ export default function HomeExperience() {
       <Footer />
 
       {loading && (
-        <Preloader onComplete={() => setLoading(false)} />
+        <Preloader
+          onReveal={() => setHeroReady(true)}
+          onComplete={() => setLoading(false)}
+        />
       )}
     </main>
   );
